@@ -1,0 +1,23 @@
+# Secrets
+.env
+.env.*
+!.env.example
+api_key.py
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Data (catalog, vector index, raw HTML cache)
+data/
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
