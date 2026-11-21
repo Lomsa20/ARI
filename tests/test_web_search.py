@@ -39,6 +39,7 @@ def fake_search(results):
     calls = []
 
     def search(query: str, timeout: float):
+        """Record the query and return the canned results."""
         calls.append(query)
         return results
 
@@ -71,6 +72,7 @@ def test_search_engine_errors_mean_unavailable():
     """ddgs raises DDGSException when every engine fails; that must not crash `find`."""
 
     def failing(query, timeout):
+        """Fail the way ddgs does when every engine comes back empty."""
         raise DDGSException("No results found.")
 
     with pytest.raises(WebSearchUnavailable, match="No results found"):
@@ -82,6 +84,7 @@ def test_slow_search_engines_hit_the_timeout():
     release = threading.Event()
 
     def hanging(query, timeout):
+        """Hang like an engine that never answers."""
         release.wait(5)  # blocks until the test is over
         return RESULTS
 

@@ -116,6 +116,7 @@ def format_table(products: list[Product]) -> str:
     widths = [max(len(row[i]) for row in rows) for i in range(len(COLUMNS))]
 
     def line(row: tuple[str, ...]) -> str:
+        """One table line: cells padded to their column width."""
         cells = [
             cell.rjust(widths[i]) if i == 1 else cell.ljust(widths[i])  # column 1 = price
             for i, cell in enumerate(row)

@@ -17,9 +17,10 @@ A course project (Higgs AI agent course): a shopping agent for Georgian online t
 - Work milestone by milestone and **run `pytest` after each**. Keep this file and `docs/stores.md` current as you go.
 - **Secrets:** never read or edit `.env` or `.env.example`; the user maintains both. Never print keys or put them in logs or error messages.
 - The User-Agent contact address comes only from `HIGGS_CONTACT` in `.env`. Never write an address into code or config.
-- **Tests never use the network** in the default run: HTTP, Tavily and LLM calls are faked (`tests/conftest.py`). Live tests carry `@pytest.mark.live` and run only with `pytest -m live`.
+- **Tests never use the network** in the default run: HTTP, web search (ddgs) and LLM calls are faked (`tests/conftest.py`, `tests/test_web_search.py`). Live tests carry `@pytest.mark.live` and run only with `pytest -m live`.
 - Never bypass bot protection: such stores are recorded as `blocked`.
-- **LLM calls:** don't make live LLM calls until the user confirms the Anthropic key works (as of 2026-11-20 it was rejected with 401). Don't pull `qwen3:8b`; `nomic-embed-text` may be pulled at M2.
+- **LLM calls:** don't make live Anthropic calls until the user confirms the key works (as of 2026-11-20 it was rejected with 401). `higgs find --ai` uses the local `qwen3:8b`, which the user pulls themselves (`ollama pull qwen3:8b`); don't pull it. `nomic-embed-text` may be pulled at M2.
+- **Commits:** commit after every step that works, on the `find-demo` branch; never commit `data/`, `.env` or `.env.example`.
 
 ## Architecture
 
@@ -113,9 +114,34 @@ Then the store's status is saved in `store_status`, and `docs/stores.md` is rege
 - `llm_cache`
 - `store_status`
 
+## Demo: `higgs find` (`find.py`, `search/keyword.py`, `search/web.py`; built 2026-11-21)
+
+A deterministic stand-in for the M3 agent: no LLM decides anything.
+
+1. **Catalog** (`search/keyword.py`):
+   - `parse_request()` takes out a budget (English "under/max/up to N GEL", Georgian "N ლარამდე", "მაქსიმუმ N"; "up to 32GB" is not a budget), keywords (stopwords and single letters dropped) and part numbers.
+   - `search_catalog()` returns exact part-number matches first, then products containing **every** keyword (FTS5 AND, prefix terms, Georgian endings stripped, BM25 with column weights name 10 / brand 5 / part numbers 5 / specs 1).
+   - Out-of-stock products are excluded; with a budget, so are unknown prices.
+   - Near misses (all keywords but one) only for requests with 3+ keywords.
+2. **Web fallback** (`search/web.py`), only when the catalog has no good match and `WEB_SEARCH_ENABLED` (default on; `--no-web`):
+   - ddgs `backend="auto"` with `" site:.ge"` appended (without it, engines returned no Georgian sites).
+   - Keeps `.ge` domains plus domains in `config/stores.yaml`, skips blocked stores, one page per store.
+   - Fetches the top `WEB_SEARCH_PAGES` (3) with PoliteClient (1 attempt, 10 s) and reads them with `extract_jsonld`; products get `source="web"`.
+   - The budget phrase is left out of the web query and applied to the web products instead.
+   - Hard `WEB_SEARCH_TIMEOUT_S` (20 s) via a worker thread. Any failure raises `WebSearchUnavailable` -> the CLI prints "web search unavailable (reason)" and shows near misses or nothing.
+3. **Table:** name, price (GEL), store, in stock, URL, source (catalog/web). Unknown values print as `?`.
+4. **`--ai`:** one `ChatOllama(model="qwen3:8b", reasoning=False, temperature=0)` call. The prompt lists exactly the table's products and forbids anything else. Any failure prints "AI recommendation unavailable (...)" after the table.
+
+`run.sh` activates `.venv` and runs `higgs find "$@"`.
+
+**ddgs diagnosis (2026-11-21, ddgs 9.16.1, the newest release):**
+- DuckDuckGo answers ddgs' requests with HTTP 202 (its anti-bot response), while a plain request from the same machine gets results. Not fixable on our side; don't work around it.
+- Brave answers 429 and Mojeek 403. Bing, Google and Yandex are disabled in this ddgs version.
+- Yahoo, and sometimes Startpage, work, so `auto` succeeds only part of the time.
+
 ## Search (M2, `src/higgs_agent/search/`, planned)
 
-- **Keyword:** FTS5 BM25 over name, brand, part numbers and specs.
+- **Keyword:** FTS5 BM25 over name, brand, part numbers and specs: done in `search/keyword.py` (see the `find` section); `hybrid.py` will reuse it.
 - **Semantic:** Chroma at `data/chroma`, with `nomic-embed-text` via Ollama embedding name + brand + category + key specs. Use the `search_document:` / `search_query:` prefixes; re-embed only changed products.
 - **Fusion:** reciprocal rank fusion with k = 60.
 - **Part-number routing:** if `normalize.query_part_numbers()` finds a code, run an exact match on `part_numbers_normalized` first; exact hits rank above everything. Embeddings must not decide part-number matches.
@@ -127,7 +153,7 @@ Course patterns to follow:
 
 - `10_iterative_research.py`: loop with a cap.
 - `13_memory_saver.py`: MemorySaver + `thread_id`.
-- `16_research_with_tavily.py`: Tavily via `requests`, skipped when the key is missing.
+- `16_research_with_tavily.py`: web search inside a graph, skipped gracefully when unavailable. We use ddgs (`search/web.py`) instead of Tavily.
 - Style: TypedDict state, Annotated reducers, nodes returning partial updates, conditional edges with a mapping dict, one trace line per node: `[node] iteration=<n> candidates=<count> query='<latest query>'`.
 
 **State** (`state.py`):
@@ -142,9 +168,7 @@ Course patterns to follow:
 - **search_catalog**: hybrid search with the latest query; new candidates are deduplicated by URL.
 - **evaluate**: structured `Evaluation`: good matches, what's missing, one refined query.
 - **router**: `recommend` if sufficient (≥ 3 good matches, or ≥ 1 in-stock exact part-number match). Else back to `search_catalog` while `iteration < max_iterations`. Else `web_search` if enabled. Else `recommend`, which explains what wasn't found.
-- **web_search**: Tavily, `max_results` 5, `search_depth` basic, at most 1 call per request.
-  - Keep `.ge` domains plus the domains in `config/stores.yaml`, and drop blocked stores.
-  - Extract web products with `source="web"`, labelled unverified.
+- **web_search**: wraps `search/web.search_web()` (ddgs, at most 1 search per request), so the same rules apply: `.ge` and configured stores only, blocked stores dropped, products with `source="web"`, labelled unverified.
   - Log new `.ge` store domains to `docs/stores.md` under "Candidates found by web search". Never add them to the catalog.
 - **recommend**: up to 3 picks, ranked by fit and then price, in the user's language, prices in GEL. The LLM only chooses candidate URLs and writes `why_it_fits` / `trade_offs`. Code fills in name, price, stock and `other_stores` (same `group_key`) from the catalog, and drops any URL not in `candidates` or `web_results`. It says so when there are fewer than 3 good matches.
 
@@ -162,7 +186,7 @@ The models come from `config["configurable"]["llm"]`, so tests can pass a stub; 
 
 ## Dependencies
 
-langchain, langchain-anthropic, langchain-ollama, requests, lxml, pyyaml, pydantic, python-dotenv; dev: pytest, ruff. langgraph, langchain-chroma and chromadb are added at M2/M3. Beyond the spec's list:
+langchain, langchain-anthropic, langchain-ollama, requests, lxml, pyyaml, pydantic, python-dotenv, ddgs (web search, no API key; replaces Tavily); dev: pytest, ruff. langgraph, langchain-chroma and chromadb are added at M2/M3. Beyond the spec's list:
 
 - **protego** (robots.txt): Python's `urllib.robotparser` ignores Google-style wildcards, so it would allow URLs that pcshop.ge forbids with `Disallow: /*?`.
 - **typer** (CLI): readable commands and `--help` with little code; it was already in use and works.
@@ -173,6 +197,7 @@ langchain, langchain-anthropic, langchain-ollama, requests, lxml, pyyaml, pydant
 |---|---|
 | `scrape [--store DOMAIN]... [--limit N] [--llm/--no-llm] [--llm-budget N] [--fresh] [--recheck] [--workers N]` | done (M1) |
 | `stores`: print the per-store status table | done (M1) |
+| `find "<request>" [--ai] [--web/--no-web] [--limit N]`: catalog search + web fallback + table (demo; also `./run.sh`) | done |
 | `fixture <product-url>`: save a page as a test fixture (development helper) | done (M1) |
 | `index`: build/refresh FTS5 + Chroma | M2 |
 | `ask "<request>"`: one-shot recommendation | M3 |
@@ -203,9 +228,11 @@ src/higgs_agent/
   config.py                  settings, model factory, User-Agent, store list
   catalog/  models.py  categories.py  normalize.py  db.py
   scrapers/ http.py  discover.py  jsonld.py  llm_extract.py  pipeline.py
-  search/   (M2) embeddings.py  index.py  hybrid.py
+  search/   keyword.py  web.py   (M2: embeddings.py  index.py  hybrid.py)
+  find.py                    `higgs find`: catalog -> web fallback -> table -> optional --ai
   agent/    (M3) models.py  state.py  nodes.py  router.py  web_search.py  prompts.py  graph.py
   cli.py
+run.sh                       demo launcher: ./run.sh "RTX 4060" --ai
 tests/      conftest.py (FakeSession, StubLLM), one test file per module, test_live.py,
             fixtures/<store>/product1.html.gz + .url (real pages)
 eval/queries.yaml            (M5)

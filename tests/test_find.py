@@ -29,6 +29,7 @@ def web_returning(products):
     calls = []
 
     def search(query, conn=None):
+        """Record the query and return the canned products."""
         calls.append(query)
         return products
 
@@ -114,6 +115,8 @@ def test_ai_recommendation_failure_is_a_message_not_a_crash():
     """Ollama not running / model not pulled: `find` still prints its table."""
 
     class Broken:
+        """A chat model whose every call fails."""
+
         def invoke(self, messages):
             """Fail like an unreachable Ollama server."""
             raise ConnectionError("connection refused")
