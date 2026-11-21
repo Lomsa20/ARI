@@ -38,6 +38,7 @@ def shop(catalog):
             product("Gigabyte RTX 4060 Eagle (sold out)", 999.0, in_stock=False),
             product("RTX 4060 price on request", None),
             product("ლეპტოპის ჩანთა 15.6", 60.0),
+            product("Laptop Lenovo LOQ (i5-12450HX/RTX4060/16GB)", 3599.0),
         ],
     )
     return catalog
@@ -112,3 +113,10 @@ def test_short_requests_get_no_noise_partials(shop):
 def test_georgian_word_endings(shop):
     """'ლეპტოპი' (a laptop) must find 'ლეპტოპის ჩანთა' (a laptop's bag): endings differ."""
     assert names(search_catalog(shop, "ლეპტოპი ჩანთა").good) == ["ლეპტოპის ჩანთა 15.6"]
+
+
+def test_spaced_query_finds_glued_codes(shop):
+    """'RTX 4060' must also find a name that writes it as one word ('.../RTX4060/...')."""
+    assert "Laptop Lenovo LOQ (i5-12450HX/RTX4060/16GB)" in names(
+        search_catalog(shop, "RTX 4060").good
+    )

@@ -128,6 +128,28 @@ def _fts_term(word: str) -> str:
     return f'"{word}"*'
 
 
+def _glued_variants(keywords: list[str], part_numbers: list[str]) -> list[list[str]]:
+    """Keyword lists where neighbouring words that form a part number are glued together.
+
+    Stores write codes both ways: "RTX 4060" and "RTX4060" (one word in the index).
+    For keywords [msi, rtx, 4060] and the code RTX4060 this returns
+    [["msi"*, "rtx4060"*]]: the glued code replaces only the words it was built from,
+    so the other keywords ("msi") are still required.
+    """
+    variants = []
+    for code in (c.lower() for c in part_numbers):
+        for start in range(len(keywords)):
+            joined = ""
+            for end in range(start, len(keywords)):
+                joined += keywords[end]
+                if joined == code and end > start:  # built from 2+ words
+                    rest = keywords[:start] + keywords[end + 1 :]
+                    variants.append([f'"{code}"*'] + [_fts_term(w) for w in rest])
+                if len(joined) >= len(code):
+                    break
+    return variants
+
+
 def _filters(max_price: float | None) -> tuple[str, list[float]]:
     """SQL conditions every result must meet: not out of stock, and within the budget.
 
@@ -190,8 +212,10 @@ def search_catalog(
         ).fetchall()
 
     terms = [_fts_term(w) for w in parsed.keywords]
-    # Step 2: every keyword must match ("rtx"* AND "4060"*).
-    for row in fts(" AND ".join(terms), limit):
+    # Step 2: every keyword must match ("rtx"* AND "4060"*), or the same with a glued
+    # code (see _glued_variants): ("rtx"* AND "4060"*) OR ("rtx4060"*).
+    groups = [terms, *_glued_variants(parsed.keywords, parsed.part_numbers)]
+    for row in fts(" OR ".join("(" + " AND ".join(g) + ")" for g in groups), limit):
         if row["id"] not in seen and len(result.good) < limit:
             seen.add(row["id"])
             result.good.append(row_to_product(row))
