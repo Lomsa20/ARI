@@ -1,0 +1,231 @@
+"""SQLite catalog: products, a full-text (FTS5) index, an LLM cache, and store statuses.
+
+Tables:
+  products      one row per product URL (the normalized schema in catalog/models.py)
+  products_fts  FTS5 keyword index over name, brand, part numbers and specs; its rowid is
+                the products rowid, and upsert() keeps the two in sync
+  llm_cache     LLM extraction/classification results, so unchanged pages cost nothing
+  store_status  last pipeline result per store (works / needs_fallback / blocked /
+                unreachable); docs/stores.md is generated from it
+
+Pipeline position: scrape -> [catalog] -> search -> agent. The pipeline writes here;
+search (M2) and the agent (M3) read.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+
+from higgs_agent.catalog.models import Product
+from higgs_agent.config import DB_PATH
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS products (
+    id                      TEXT PRIMARY KEY,      -- hash of the canonical URL
+    url                     TEXT NOT NULL UNIQUE,  -- canonical URL: the upsert key
+    store                   TEXT NOT NULL,
+    name                    TEXT NOT NULL,
+    brand                   TEXT,
+    category                TEXT NOT NULL,
+    subcategory             TEXT,
+    price_gel               REAL,                  -- NULL = price unknown
+    original_price_gel      REAL,
+    in_stock                INTEGER,               -- 1 / 0 / NULL (unknown)
+    part_numbers            TEXT NOT NULL DEFAULT '[]',  -- JSON list
+    part_numbers_normalized TEXT NOT NULL DEFAULT '[]',  -- JSON list
+    specs                   TEXT NOT NULL DEFAULT '{}',  -- JSON object
+    description             TEXT,
+    image_url               TEXT,
+    source                  TEXT NOT NULL,         -- jsonld | llm | web
+    scraped_at              TEXT NOT NULL,         -- ISO 8601, UTC
+    group_key               TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_products_store ON products(store);
+CREATE INDEX IF NOT EXISTS idx_products_category ON products(category);
+CREATE INDEX IF NOT EXISTS idx_products_group ON products(group_key);
+
+-- unicode61 splits text into words for any script (Georgian included);
+-- remove_diacritics 2 makes accented and plain letters match.
+CREATE VIRTUAL TABLE IF NOT EXISTS products_fts USING fts5(
+    name, brand, part_numbers_normalized, specs,
+    tokenize = 'unicode61 remove_diacritics 2'
+);
+
+CREATE TABLE IF NOT EXISTS llm_cache (
+    key        TEXT PRIMARY KEY,  -- e.g. hash of URL + page content
+    value      TEXT NOT NULL,     -- JSON result
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS store_status (
+    domain          TEXT PRIMARY KEY,
+    status          TEXT NOT NULL,  -- works | needs_fallback | blocked | unreachable
+    discovery       TEXT,           -- sitemap | crawl | -
+    product_count   INTEGER,
+    jsonld_coverage REAL,           -- share of fetched product pages with usable JSON-LD
+    notes           TEXT,
+    checked_at      TEXT NOT NULL
+);
+"""
+
+# Product fields stored as JSON text in SQLite (SQLite has no list/dict column types).
+_JSON_FIELDS = ("part_numbers", "part_numbers_normalized", "specs")
+_COLUMNS = (
+    "id",
+    "url",
+    "store",
+    "name",
+    "brand",
+    "category",
+    "subcategory",
+    "price_gel",
+    "original_price_gel",
+    "in_stock",
+    "part_numbers",
+    "part_numbers_normalized",
+    "specs",
+    "description",
+    "image_url",
+    "source",
+    "scraped_at",
+    "group_key",
+)
+
+
+def connect(path: Path | str | None = None) -> sqlite3.Connection:
+    """Open (and create if needed) the catalog database.
+
+    `path=":memory:"` gives a throwaway database for tests. check_same_thread=False lets
+    the pipeline's worker threads share one connection; they serialize writes with a lock.
+    """
+    path = path or DB_PATH
+    if str(path) != ":memory:":
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path, check_same_thread=False)
+    conn.row_factory = sqlite3.Row  # rows behave like dicts: row["name"]
+    conn.executescript(SCHEMA)
+    return conn
+
+
+def _now() -> str:
+    """Current UTC time as ISO 8601 text, to the second."""
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+# ===== Products =====
+def upsert(conn: sqlite3.Connection, products: list[Product]) -> int:
+    """Insert products, or update the existing row with the same URL. Returns the count.
+
+    Side effects: writes the products and products_fts tables and commits.
+    """
+    for p in products:
+        # 1) The product row. ON CONFLICT(url) turns the insert into an update when the
+        #    URL is already in the catalog (new price, stock, scraped_at, ...).
+        values = p.model_dump()
+        for key in _JSON_FIELDS:
+            values[key] = json.dumps(values[key], ensure_ascii=False)
+        values["in_stock"] = None if p.in_stock is None else int(p.in_stock)
+        values["scraped_at"] = p.scraped_at.isoformat(timespec="seconds")
+        updates = ", ".join(f"{c}=excluded.{c}" for c in _COLUMNS if c not in ("id", "url"))
+        conn.execute(
+            f"INSERT INTO products ({', '.join(_COLUMNS)}) "
+            f"VALUES ({', '.join('?' * len(_COLUMNS))}) "
+            f"ON CONFLICT(url) DO UPDATE SET {updates}",
+            [values[c] for c in _COLUMNS],
+        )
+        # 2) The keyword index. FTS5 tables can't be upserted, so delete the old index
+        #    row (same rowid as the product row) and insert a fresh one.
+        rowid = conn.execute("SELECT rowid FROM products WHERE url = ?", (p.url,)).fetchone()[0]
+        conn.execute("DELETE FROM products_fts WHERE rowid = ?", (rowid,))
+        conn.execute(
+            "INSERT INTO products_fts (rowid, name, brand, part_numbers_normalized, specs) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (
+                rowid,
+                p.name,
+                p.brand or "",
+                " ".join(p.part_numbers_normalized),
+                "; ".join(f"{k}: {v}" for k, v in p.specs.items()),
+            ),
+        )
+    conn.commit()
+    return len(products)
+
+
+def row_to_product(row: sqlite3.Row) -> Product:
+    """Turn a products row back into a Product (JSON columns decoded)."""
+    values = {key: row[key] for key in _COLUMNS}
+    for key in _JSON_FIELDS:
+        values[key] = json.loads(values[key])
+    values["in_stock"] = None if values["in_stock"] is None else bool(values["in_stock"])
+    return Product(**values)
+
+
+def get_product(conn: sqlite3.Connection, url: str) -> Product | None:
+    """The product with this canonical URL, or None."""
+    row = conn.execute("SELECT * FROM products WHERE url = ?", (url,)).fetchone()
+    return row_to_product(row) if row else None
+
+
+def count_products(conn: sqlite3.Connection, store: str | None = None) -> int:
+    """Number of products in the catalog, for one store or in total."""
+    if store:
+        return conn.execute("SELECT COUNT(*) FROM products WHERE store = ?", (store,)).fetchone()[0]
+    return conn.execute("SELECT COUNT(*) FROM products").fetchone()[0]
+
+
+# ===== LLM cache =====
+def cache_get(conn: sqlite3.Connection, key: str) -> str | None:
+    """Cached LLM result (JSON text) for `key`, or None."""
+    row = conn.execute("SELECT value FROM llm_cache WHERE key = ?", (key,)).fetchone()
+    return row[0] if row else None
+
+
+def cache_put(conn: sqlite3.Connection, key: str, value: str) -> None:
+    """Store an LLM result (JSON text) under `key`, replacing an older one. Commits."""
+    conn.execute(
+        "INSERT OR REPLACE INTO llm_cache (key, value, created_at) VALUES (?, ?, ?)",
+        (key, value, _now()),
+    )
+    conn.commit()
+
+
+# ===== Store statuses =====
+@dataclass
+class StoreStatus:
+    """The pipeline's result for one store; one row of the docs/stores.md table."""
+
+    domain: str
+    status: str  # works | needs_fallback | blocked | unreachable
+    discovery: str = "-"  # sitemap | crawl | -
+    product_count: int = 0
+    jsonld_coverage: float | None = None  # 0.0-1.0; None when no page was fetched
+    notes: str = ""
+    checked_at: str = ""
+
+
+def save_store_status(conn: sqlite3.Connection, s: StoreStatus) -> None:
+    """Record a store's latest pipeline result (replaces the previous one). Commits."""
+    conn.execute(
+        "INSERT OR REPLACE INTO store_status VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (
+            s.domain,
+            s.status,
+            s.discovery,
+            s.product_count,
+            s.jsonld_coverage,
+            s.notes,
+            s.checked_at or _now(),
+        ),
+    )
+    conn.commit()
+
+
+def load_store_statuses(conn: sqlite3.Connection) -> dict[str, StoreStatus]:
+    """All recorded store results, keyed by domain."""
+    rows = conn.execute("SELECT * FROM store_status").fetchall()
+    return {row["domain"]: StoreStatus(**dict(row)) for row in rows}

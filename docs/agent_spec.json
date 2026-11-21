@@ -1,0 +1,550 @@
+{
+  "spec_version": "2.0",
+  "instructions_for_claude_code": [
+    "Read CLAUDE.md and the current repo first. Keep existing code that already works and fits this spec; only restructure what conflicts with it.",
+    "Read the course files in course_alignment.read_first and follow their style.",
+    "Propose a plan before writing code.",
+    "Work milestone by milestone (see milestones). Run the tests after each one.",
+    "Keep CLAUDE.md and docs/stores.md up to date as you go.",
+    "Comment all code as described in code_comments. This is a course project, and I must be able to explain every part of it."
+  ],
+  "project": {
+    "name": "higgs-agent",
+    "course": "Higgs AI agent course",
+    "summary": "A shopping agent for Georgian online tech stores. The user describes what they need in plain language (Georgian or English); the agent finds matching products across stores, compares prices, and recommends the best options with links.",
+    "team": "solo",
+    "timeline": "Under a month. Get one store working end to end first, then widen coverage."
+  },
+  "scope": {
+    "stores": "Every Georgian online tech store that allows automated access, not a fixed list. Adding a store means adding its domain to config/stores.yaml, not writing code.",
+    "product_categories": "See catalog.categories: PC parts and computers, peripherals, networking, cables, development boards, electronic components, power, and tools.",
+    "user_languages": ["Georgian", "English"]
+  },
+  "non_goals": [
+    "Bypassing Cloudflare or any other bot protection",
+    "Checkout, payments, or placing orders",
+    "User accounts or logins",
+    "Hand-written per-store scrapers, except as a last resort for a high-value store",
+    "A web UI before the CLI agent works end to end"
+  ],
+  "environment": {
+    "os": "Linux (Ubuntu)",
+    "hardware": "ThinkPad T14, 32 GB RAM, integrated graphics; local models run on CPU",
+    "python": ">=3.11 in a .venv virtual environment (gitignored)",
+    "local_services": ["Ollama with nomic-embed-text (required) and qwen3:8b (optional local LLM)"],
+    "dependencies": [
+      "langgraph",
+      "langchain",
+      "langchain-anthropic",
+      "langchain-ollama",
+      "langchain-chroma",
+      "chromadb",
+      "pydantic",
+      "python-dotenv",
+      "requests",
+      "lxml",
+      "pyyaml",
+      "pytest"
+    ],
+    "optional_dependencies": {
+      "langgraph-checkpoint-sqlite": "durable chat memory (stretch goal)",
+      "streamlit": "web UI (stretch goal)"
+    }
+  },
+  "course_alignment": {
+    "repo": "https://github.com/higgs-labs/ai-llm-course",
+    "read_first": [
+      {
+        "pattern": "Iterative loop with a max-depth cap",
+        "url": "https://raw.githubusercontent.com/higgs-labs/ai-llm-course/main/10.%20LangGraph/10_iterative_research.py"
+      },
+      {
+        "pattern": "Checkpointer + thread_id for multi-turn chat",
+        "url": "https://raw.githubusercontent.com/higgs-labs/ai-llm-course/main/10.%20LangGraph/13_memory_saver.py"
+      },
+      {
+        "pattern": "Tavily web search inside a graph",
+        "url": "https://raw.githubusercontent.com/higgs-labs/ai-llm-course/main/11.%20MultiAgent/16_research_with_tavily.py"
+      }
+    ],
+    "read_later_for_stretch_goals": [
+      {
+        "pattern": "SQLite persistence",
+        "url": "https://raw.githubusercontent.com/higgs-labs/ai-llm-course/main/10.%20LangGraph/14_sqlite_persistence.py"
+      },
+      {
+        "pattern": "Interrupt for human input",
+        "url": "https://raw.githubusercontent.com/higgs-labs/ai-llm-course/main/10.%20LangGraph/11_interrupt_for_approval.py"
+      },
+      {
+        "pattern": "Parallel work with the Send API",
+        "url": "https://raw.githubusercontent.com/higgs-labs/ai-llm-course/main/11.%20MultiAgent/8_map_reduce.py"
+      }
+    ],
+    "code_style": [
+      "TypedDict state",
+      "Annotated reducers",
+      "Nodes return partial state updates",
+      "Conditional edges",
+      "Pydantic structured output",
+      "One-line trace print per node"
+    ]
+  },
+  "code_comments": {
+    "goal": "Every file should be understandable by reading it top to bottom, so I can explain any part of the project when presenting it.",
+    "language": "English",
+    "rules": [
+      "Module docstring at the top of every file: what the file does and where it fits in the pipeline (scrape -> catalog -> search -> agent), like the docstrings at the top of the course examples",
+      "Docstring on every class and function: what it does, its arguments, its return value, and any side effects (network calls, database writes)",
+      "A block comment before each logical step inside a function, saying what the step does and why",
+      "Inline comments on non-obvious lines: regular expressions, LangGraph mechanics (reducers, conditional edges, checkpointer, thread_id), magic numbers (rate limits, RRF k = 60, max_iterations), edge cases (comma decimals in prices, missing JSON-LD fields), and workarounds",
+      "When code follows a course pattern, name the course file, e.g. '# Same loop-with-a-cap pattern as course 10_iterative_research.py'",
+      "Comment each add_node, add_edge, and add_conditional_edges call with the flow it creates",
+      "Use Field(description=...) on every Pydantic field. With with_structured_output these descriptions are sent to the LLM, so they double as instructions to the model",
+      "Give each test a docstring describing the scenario and why it matters",
+      "Comment the YAML config files (config/stores.yaml, eval/queries.yaml) too: what each key controls",
+      "Long files use section banners like the course examples, e.g. '# ===== Nodes ====='"
+    ],
+    "avoid": [
+      "Comments that restate the code, e.g. 'i += 1  # increment i'",
+      "Commented-out dead code",
+      "Stale comments: when code changes, update or delete its comments in the same edit"
+    ],
+    "example": [
+      "def evaluate(state: AgentState, config: RunnableConfig) -> dict:",
+      "    \"\"\"Judge which candidates meet the user's hard requirements.",
+      "",
+      "    Returns a partial state update: the Evaluation and the next iteration count.",
+      "    The router reads evaluation.sufficient to decide where the graph goes next.",
+      "    \"\"\"",
+      "    llm = get_llm(config)  # injected through config so tests can pass a stub",
+      "",
+      "    # Field descriptions in the Evaluation model are sent to the LLM as instructions,",
+      "    # so the model knows what 'sufficient' and 'refined_query' mean.",
+      "    judge = llm.with_structured_output(Evaluation)",
+      "    result = judge.invoke(build_evaluate_prompt(state))",
+      "",
+      "    # Return only the changed fields; LangGraph merges them into the shared state.",
+      "    return {\"evaluation\": result, \"iteration\": state[\"iteration\"] + 1}"
+    ]
+  },
+  "llm": {
+    "provider": "anthropic",
+    "package": "langchain-anthropic",
+    "init": "init_chat_model(\"claude-haiku-5-5\", model_provider=\"anthropic\", temperature=0)",
+    "replaces": "the course's gpt-4o-mini",
+    "structured_output": "llm.with_structured_output(PydanticModel)",
+    "model_name_in_config": true,
+    "upgrade_option": "claude-sonnet-5-5 via a config switch if recommendation quality falls short (manual, not automatic)",
+    "local_alternative": {
+      "provider": "ollama",
+      "model": "qwen3:8b",
+      "switch": "one-line change in config"
+    },
+    "injection": "Nodes receive the model through config so tests can pass a stub"
+  },
+  "embeddings": {
+    "provider": "ollama",
+    "model": "nomic-embed-text",
+    "runs_on": "local CPU",
+    "embedded_text": "name + brand + category + key specs",
+    "refresh": "Embed in batches; re-embed only products whose embedded text changed"
+  },
+  "repo_layout": {
+    "config/stores.yaml": "Store domains and per-store options",
+    "src/higgs_agent/config.py": "Settings: model names, paths, limits; loads .env",
+    "src/higgs_agent/catalog/models.py": "Product schema (Pydantic)",
+    "src/higgs_agent/catalog/categories.py": "Category taxonomy and keyword mapping rules",
+    "src/higgs_agent/catalog/normalize.py": "Price, part-number, and category normalization",
+    "src/higgs_agent/catalog/db.py": "SQLite catalog with an FTS5 table",
+    "src/higgs_agent/scrapers/http.py": "Polite HTTP client: rate limit, retries, cache, bot-challenge detection",
+    "src/higgs_agent/scrapers/discover.py": "robots.txt and sitemap discovery, category-page fallback",
+    "src/higgs_agent/scrapers/jsonld.py": "schema.org Product extraction from JSON-LD",
+    "src/higgs_agent/scrapers/llm_extract.py": "LLM extraction fallback",
+    "src/higgs_agent/scrapers/pipeline.py": "Runs the generic pipeline per store and writes docs/stores.md",
+    "src/higgs_agent/search/embeddings.py": "Ollama embeddings",
+    "src/higgs_agent/search/index.py": "Chroma index build and refresh",
+    "src/higgs_agent/search/hybrid.py": "FTS5 + vector search, reciprocal rank fusion, part-number routing",
+    "src/higgs_agent/agent/models.py": "Requirements, Evaluation, Pick, Recommendation models",
+    "src/higgs_agent/agent/state.py": "AgentState TypedDict and reducers",
+    "src/higgs_agent/agent/nodes.py": "parse_request, search_catalog, evaluate, web_search, recommend",
+    "src/higgs_agent/agent/router.py": "Conditional edge logic",
+    "src/higgs_agent/agent/web_search.py": "Tavily client",
+    "src/higgs_agent/agent/prompts.py": "Prompt templates",
+    "src/higgs_agent/agent/graph.py": "Builds and compiles the StateGraph",
+    "src/higgs_agent/cli.py": "Commands: scrape, index, stores, ask, chat, eval",
+    "tests/": "pytest suite; tests/fixtures/<store>/ holds saved pages and a small fixture catalog",
+    "eval/queries.yaml": "Evaluation queries",
+    "docs/stores.md": "Per-store status report",
+    "data/": "Gitignored: catalog.db, chroma/, raw/, logs/"
+  },
+  "catalog": {
+    "storage": "SQLite at data/catalog.db, with an FTS5 table over name, brand, part_numbers_normalized, and specs",
+    "product_schema": {
+      "id": "string: hash of the canonical URL",
+      "store": "string: store domain, e.g. pcshop.ge",
+      "url": "string: canonical product URL (unique key)",
+      "name": "string",
+      "brand": "string or null",
+      "category": "string: a top-level key from catalog.categories",
+      "subcategory": "string or null",
+      "price_gel": "number or null",
+      "original_price_gel": "number or null: price before discount",
+      "in_stock": "boolean or null",
+      "part_numbers": "list of strings: MPN, SKU, or model codes as shown on the page",
+      "part_numbers_normalized": "list of strings: uppercase, spaces and hyphens removed, for matching",
+      "specs": "object of string to string, e.g. {\"socket\": \"AM5\", \"vram\": \"8 GB\"}",
+      "description": "string or null, trimmed to 2,000 characters",
+      "image_url": "string or null",
+      "source": "jsonld, llm, or web",
+      "scraped_at": "ISO 8601 datetime"
+    },
+    "normalization": [
+      "Prices: strip the ₾ sign, 'GEL', spaces, and thousands separators; accept comma or dot decimals; store a number in GEL. Example: '1 299,00 ₾' becomes 1299.0",
+      "If the currency is not GEL, store a null price and log the product",
+      "Category: map store categories and product names to catalog.categories with keyword rules first; use LLM classification only for leftovers",
+      "Part numbers: keep the original for display and an uppercase compact copy for matching",
+      "URLs: canonicalize by removing tracking query parameters before deduplicating"
+    ],
+    "cross_store_grouping": "Group listings of the same product across stores by brand + normalized part number (or normalized name when there is no part number), so the agent can compare prices between stores",
+    "categories": {
+      "pc_components": ["cpu", "gpu", "motherboard", "ram", "storage", "psu", "case", "cooling"],
+      "computers": ["laptop", "desktop", "mini_pc"],
+      "peripherals": ["monitor", "keyboard", "mouse", "headset", "webcam"],
+      "networking": ["router", "switch", "access_point", "network_card"],
+      "cables_and_adapters": ["hdmi", "displayport", "usb", "ethernet", "power_cable", "adapter"],
+      "dev_boards": ["arduino", "raspberry_pi", "esp32", "stm32", "shields_and_modules"],
+      "electronic_components": ["transistor", "resistor", "capacitor", "diode", "ic", "sensor", "relay", "connector"],
+      "power": ["power_module", "battery", "charger"],
+      "tools": ["soldering", "multimeter", "breadboard", "jumper_wires"],
+      "other": []
+    }
+  },
+  "scraping": {
+    "config_file": "config/stores.yaml",
+    "store_entry_example": {
+      "domain": "pcshop.ge",
+      "enabled": true,
+      "sitemap": "auto",
+      "notes": ""
+    },
+    "pipeline": [
+      {
+        "step": "check_access",
+        "does": "Fetch robots.txt and the homepage. If the response is a bot challenge (HTTP 403 or 503 with a challenge page such as 'Just a moment...'), mark the store blocked and stop."
+      },
+      {
+        "step": "discover",
+        "does": "Read sitemap URLs from robots.txt, else try /sitemap.xml. Follow sitemap indexes and .xml.gz files. Keep URLs that look like product pages. Fall back to crawling category pages when there is no sitemap."
+      },
+      {
+        "step": "fetch",
+        "does": "Download product pages politely (see politeness) and cache raw HTML in data/raw/<domain>/ during development."
+      },
+      {
+        "step": "extract_jsonld",
+        "does": "Parse <script type=\"application/ld+json\"> blocks. Handle @graph arrays, nested Offer and AggregateOffer, and pages with several Product entries."
+      },
+      {
+        "step": "extract_llm_fallback",
+        "does": "Only for pages without usable JSON-LD: send trimmed page text to the LLM and parse the result into the product schema. Capped per store (see cost_controls)."
+      },
+      {
+        "step": "normalize",
+        "does": "Apply catalog.normalization."
+      },
+      {
+        "step": "store",
+        "does": "Upsert into the catalog by URL, updating price, stock, and scraped_at."
+      }
+    ],
+    "politeness": {
+      "respect_robots_txt": true,
+      "requests_per_second_per_domain": 1,
+      "user_agent": "Identify the project with a contact address, e.g. 'higgs-agent/0.1 (student project; contact: <email>)'",
+      "timeout_seconds": 15,
+      "retries": "Up to 3 with exponential backoff on 429 and 5xx; never retry a bot challenge",
+      "failure_isolation": "A failing store or page is logged and skipped; it never stops the run"
+    },
+    "store_status_report": {
+      "file": "docs/stores.md",
+      "statuses": ["works", "needs_fallback", "blocked"],
+      "columns": ["domain", "status", "discovery method", "product count", "JSON-LD coverage %", "notes"]
+    },
+    "test_order": [
+      "pcshop.ge",
+      "ee.ge",
+      "zoommer.ge",
+      "Georgian electronic-component shops (to be found)"
+    ],
+    "known_blocked": ["alta.ge (Cloudflare bot challenge)"]
+  },
+  "search": {
+    "keyword": "SQLite FTS5 with BM25 ranking over name, brand, part numbers, and specs",
+    "semantic": "Chroma collection at data/chroma with nomic-embed-text embeddings",
+    "fusion": "Reciprocal rank fusion (k = 60) of keyword and semantic results",
+    "part_number_routing": "If the query contains something that looks like a part number (mixed letters and digits, e.g. 2N2222, ESP32-WROOM-32), run an exact normalized match first and rank exact hits above everything else. Embeddings treat similar part numbers as near-identical, so they must not decide these matches.",
+    "filters": ["price_gel <= budget when a budget is given", "in_stock is not false", "category when known"],
+    "top_k": 20
+  },
+  "agent": {
+    "state": {
+      "messages": "Annotated[list[BaseMessage], add_messages]: chat history for follow-ups",
+      "request": "str: the latest user request",
+      "requirements": "Requirements or None",
+      "queries": "list[str]: every query tried for the current request",
+      "candidates": "list[dict]: products found for the current request, deduplicated by URL",
+      "evaluation": "Evaluation or None",
+      "web_results": "list[dict]: products found by web_search",
+      "iteration": "int",
+      "max_iterations": "int, default 3",
+      "recommendation": "Recommendation or None"
+    },
+    "state_reset_rule": "queries, candidates, and web_results must not leak from one request into the next in the same chat thread. Use a reducer that clears on a new request (for example, a custom reducer that resets on a sentinel value), or have parse_request overwrite them. A plain operator.add reducer would keep growing across turns because of the checkpointer.",
+    "models": {
+      "Requirements": {
+        "category": "str or None",
+        "subcategory": "str or None",
+        "budget_gel": "float or None",
+        "required_specs": "dict[str, str]: hard requirements",
+        "preferred_specs": "dict[str, str]: nice-to-haves",
+        "part_numbers": "list[str]",
+        "quantity": "int, default 1",
+        "language": "ka or en: the language to reply in",
+        "is_follow_up": "bool: true for messages like 'anything cheaper?'"
+      },
+      "Evaluation": {
+        "sufficient": "bool",
+        "good_match_urls": "list[str]",
+        "missing": "list[str]: requirements no candidate meets",
+        "refined_query": "str or None",
+        "reason": "str"
+      },
+      "Pick": {
+        "name": "str",
+        "store": "str",
+        "price_gel": "float or None",
+        "url": "str",
+        "in_stock": "bool or None",
+        "why_it_fits": "str",
+        "trade_offs": "str",
+        "other_stores": "list of {store, price_gel, url}: the same product elsewhere",
+        "source": "catalog or web"
+      },
+      "Recommendation": {
+        "picks": "list[Pick], at most 3",
+        "summary": "str",
+        "caveats": "list[str]: e.g. unverified web prices, fewer than 3 good matches"
+      }
+    },
+    "graph": {
+      "edges": [
+        "START -> parse_request",
+        "parse_request -> search_catalog",
+        "search_catalog -> evaluate",
+        "evaluate -> router (conditional)",
+        "web_search -> recommend",
+        "recommend -> END"
+      ],
+      "nodes": [
+        {
+          "name": "parse_request",
+          "reads": ["messages", "request"],
+          "writes": ["requirements", "queries", "candidates", "web_results", "iteration"],
+          "does": "Extract Requirements with structured output. For a follow-up, start from the previous requirements and apply the change (e.g. 'anything cheaper?' sets the budget below the cheapest previous pick). Reset per-request fields."
+        },
+        {
+          "name": "search_catalog",
+          "reads": ["requirements", "queries", "evaluation"],
+          "writes": ["candidates", "queries"],
+          "does": "Run hybrid search with the latest query (the refined one after the first round), apply filters, and add new candidates, deduplicated by URL."
+        },
+        {
+          "name": "evaluate",
+          "reads": ["requirements", "candidates"],
+          "writes": ["evaluation", "iteration"],
+          "does": "Judge which candidates meet the hard requirements. If too few do, write one refined query: synonyms, a broader category, Georgian and English terms."
+        },
+        {
+          "name": "router",
+          "type": "conditional_edge",
+          "routes": [
+            {
+              "condition": "evaluation.sufficient: at least 3 good matches, or at least 1 in-stock exact part-number match",
+              "to": "recommend"
+            },
+            {
+              "condition": "iteration < max_iterations",
+              "to": "search_catalog"
+            },
+            {
+              "condition": "otherwise, if web search is enabled",
+              "to": "web_search"
+            },
+            {
+              "condition": "otherwise",
+              "to": "recommend",
+              "note": "recommend explains what could not be found"
+            }
+          ]
+        },
+        {
+          "name": "web_search",
+          "reads": ["requirements"],
+          "writes": ["web_results"],
+          "does": "Call the Tavily search API with requests, as in the course example. Keep only results on .ge domains and drop known-blocked stores. Extract products into the product schema with source 'web'.",
+          "tavily_params": {
+            "max_results": 5,
+            "search_depth": "basic"
+          },
+          "limits": "At most 1 Tavily call per request",
+          "store_discovery": "Log any new .ge store domains found here to docs/stores.md as candidates. Never add them to the catalog automatically."
+        },
+        {
+          "name": "recommend",
+          "reads": ["requirements", "candidates", "web_results", "evaluation"],
+          "writes": ["recommendation", "messages"],
+          "does": "Choose up to 3 picks, ranked by fit and then price. Show the same product's price at other stores. Reply in the user's language, with prices in GEL.",
+          "rules": [
+            "Use ONLY products from candidates and web_results",
+            "Never invent products, prices, specs, or links",
+            "Label web results as unverified",
+            "If fewer than 3 good matches exist, say so instead of padding the list"
+          ]
+        }
+      ]
+    },
+    "checkpointing": {
+      "development": "MemorySaver with a thread_id per chat session",
+      "stretch": "SqliteSaver at data/checkpoints.db so chats survive a restart"
+    },
+    "trace_format": "[node] iteration=<n> candidates=<count> query='<latest query>'"
+  },
+  "cli": [
+    { "command": "scrape [--store DOMAIN] [--limit N]", "does": "Run the scraping pipeline for all enabled stores, or one" },
+    { "command": "index", "does": "Build or refresh the FTS5 and Chroma indexes" },
+    { "command": "stores", "does": "Print the per-store status table" },
+    { "command": "ask \"<request>\"", "does": "One-shot recommendation" },
+    { "command": "chat", "does": "Multi-turn chat with memory; '/new' starts a new thread" },
+    { "command": "eval", "does": "Run eval/queries.yaml and print the metrics" }
+  ],
+  "testing": {
+    "framework": "pytest",
+    "rule": "No network in the default test run: HTTP, Tavily, and LLM calls are mocked or stubbed",
+    "unit_tests": [
+      "JSON-LD extraction against saved pages in tests/fixtures/<store>/",
+      "Price normalization, e.g. '1 299,00 ₾' -> 1299.0",
+      "Part-number normalization and exact matching",
+      "Router: every route, including the max-iteration and no-web-search cases",
+      "Reciprocal rank fusion ordering",
+      "State reset between two requests in the same thread"
+    ],
+    "graph_test": "End-to-end run on the fixture catalog with a stubbed LLM that returns canned structured outputs",
+    "live_tests": "Marked @pytest.mark.live and skipped by default; they hit real stores and APIs and are run manually"
+  },
+  "evaluation": {
+    "file": "eval/queries.yaml",
+    "size": "20 to 30 queries",
+    "coverage": [
+      "Georgian and English requests",
+      "Every top-level category",
+      "Budget limits",
+      "Exact part numbers",
+      "Vague requests",
+      "Follow-ups such as 'anything cheaper?'"
+    ],
+    "entry_example": {
+      "query": "I need an HDMI to VGA adapter for an old monitor, under 30 GEL",
+      "expect": {
+        "category": "cables_and_adapters",
+        "max_price_gel": 30
+      }
+    },
+    "metrics": {
+      "top3_hit_rate": "share of queries where at least one pick meets the expectations",
+      "budget_violations": "picks priced above the stated budget",
+      "hallucinated_urls": "pick URLs not present in candidates or web_results",
+      "avg_latency_seconds": "per request",
+      "avg_tokens": "per request, from the model's usage metadata"
+    },
+    "targets": {
+      "hallucinated_urls": 0,
+      "budget_violations": 0,
+      "top3_hit_rate": ">= 0.8"
+    }
+  },
+  "observability": {
+    "node_trace": "Print agent.trace_format after every node",
+    "token_usage": "Log input and output tokens per request from usage metadata",
+    "langsmith": "Optional; keep LANGSMITH_TRACING=false by default, as in the course examples",
+    "log_dir": "data/logs/"
+  },
+  "cost_controls": [
+    "Haiku for every agent node",
+    "max_iterations = 3 and at most 1 web search per request",
+    "LLM extraction capped at a configurable number of pages per store per run, cached by URL + content hash",
+    "Page text trimmed before LLM extraction",
+    "Embeddings only for new or changed products",
+    "The user sets a monthly spend limit in the Anthropic Console"
+  ],
+  "secrets": {
+    "loader": "python-dotenv",
+    "file": ".env",
+    "keys": ["ANTHROPIC_API_KEY", "TAVILY_API_KEY"],
+    "rules": [
+      "Do not read or edit .env or .env.example; the user maintains both",
+      "Never print keys or include them in logs or error messages"
+    ]
+  },
+  "ethics_and_legal": [
+    "Respect robots.txt and rate limits",
+    "Never bypass bot protection; mark such stores blocked",
+    "Collect only public product data, never personal data",
+    "Always link to the original store page and show when each price was scraped",
+    "For a blocked store worth including, the user asks the store for a product feed or permission"
+  ],
+  "milestones": [
+    {
+      "id": "M1",
+      "name": "Generic scraper on pcshop.ge",
+      "done_when": "'scrape --store pcshop.ge' fills the catalog with normalized products, the tests pass, and docs/stores.md lists pcshop.ge"
+    },
+    {
+      "id": "M2",
+      "name": "Search",
+      "done_when": "'index' builds both indexes, exact part numbers rank first, and the fusion tests pass"
+    },
+    {
+      "id": "M3",
+      "name": "LangGraph agent",
+      "done_when": "'ask' returns grounded picks on the fixture catalog and the real catalog, and 'chat' handles 'anything cheaper?'"
+    },
+    {
+      "id": "M4",
+      "name": "Coverage",
+      "done_when": "ee.ge, zoommer.ge, and at least one electronic-component shop are tested and reported in docs/stores.md, and the web_search fallback works"
+    },
+    {
+      "id": "M5",
+      "name": "Evaluation and demo",
+      "done_when": "'eval' meets the targets, and the README covers setup and demo commands"
+    }
+  ],
+  "stretch_goals": [
+    "Streamlit UI",
+    "SqliteSaver persistence for chats",
+    "Ask a clarifying question with an interrupt when a request is too vague",
+    "Parallel query variants with the Send API",
+    "Price history and price-drop alerts"
+  ],
+  "docs": {
+    "CLAUDE.md": [
+      "Describe the graph, the catalog schema, and the scraping pipeline",
+      "Drop the planned llm/{base,claude,ollama} adapters",
+      "List the CLI commands",
+      "Copy the code_comments rules into CLAUDE.md so every future session follows them"
+    ],
+    "docs/stores.md": "Kept current by the scraping pipeline",
+    "README.md": "Setup (venv, Ollama, .env keys), CLI commands, and a demo walkthrough"
+  }
+}

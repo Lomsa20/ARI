@@ -1,0 +1,165 @@
+"""Project settings: paths, model names, limits, and the store list.
+
+Every other module reads its settings from here, so switching the LLM (Claude Haiku ->
+Claude Sonnet or a local Ollama model) or changing a limit is a one-line edit in this file.
+
+Secrets (ANTHROPIC_API_KEY, TAVILY_API_KEY) and the User-Agent contact address
+(HIGGS_CONTACT) live in .env, which python-dotenv loads below. This file never contains
+keys or addresses.
+
+Pipeline position: used by every stage (scrape -> catalog -> search -> agent).
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import yaml
+from dotenv import load_dotenv
+from pydantic import BaseModel, Field, field_validator
+
+if TYPE_CHECKING:  # only for type hints; avoids importing LangChain when it isn't needed
+    from langchain_core.language_models import BaseChatModel
+
+# Copy the variables from .env into os.environ. Variables already set in the shell win.
+load_dotenv()
+
+# LangSmith tracing stays off unless turned on in .env, as in the course examples.
+os.environ.setdefault("LANGSMITH_TRACING", "false")
+
+# ===== Paths =====
+ROOT = Path(__file__).resolve().parents[2]  # src/higgs_agent/config.py -> repo root
+DATA_DIR = ROOT / "data"  # gitignored
+DB_PATH = DATA_DIR / "catalog.db"  # SQLite catalog (catalog/db.py)
+RAW_DIR = DATA_DIR / "raw"  # cached pages: data/raw/<domain>/<hash>.html.gz
+LOG_DIR = DATA_DIR / "logs"
+STORES_FILE = ROOT / "config" / "stores.yaml"
+STORES_REPORT = ROOT / "docs" / "stores.md"  # status table written by scrapers/pipeline.py
+
+# ===== LLM =====
+# One-line switch: ("anthropic", "claude-sonnet-5-5") if recommendations need a stronger
+# model, or ("ollama", "qwen3:8b") to run locally.
+LLM_PROVIDER = "anthropic"
+LLM_MODEL = "claude-haiku-5-5"
+# Explicit output cap. Without it, langchain-anthropic uses the model's maximum (128K tokens).
+LLM_MAX_TOKENS = 4096
+# How much Claude thinks before answering (Anthropic's output_config.effort). "low" is enough
+# for extraction and classification and keeps cost and latency down.
+LLM_EFFORT = "low"
+
+# ===== Scraping =====
+REQUEST_DELAY_S = 1.0  # at most 1 request per second per store (politeness rule)
+REQUEST_TIMEOUT_S = 15
+MAX_RETRIES = 3  # on 429, 5xx and timeouts; bot challenges are never retried
+LLM_PAGES_PER_STORE = 200  # cost cap: LLM extractions per store per run
+CLASSIFY_BATCH_SIZE = 40  # product names per LLM category-classification call
+
+
+def user_agent() -> str:
+    """Return the User-Agent header sent to every store.
+
+    It names the project and, if HIGGS_CONTACT is set in .env, a contact address so a
+    store owner can reach us. The address is never written in code or config.
+    """
+    contact = os.getenv("HIGGS_CONTACT", "").strip()
+    if contact:
+        return f"higgs-agent/0.1 (student project; contact: {contact})"
+    return "higgs-agent/0.1 (student project)"
+
+
+def make_chat_model() -> BaseChatModel:
+    """Build the chat model named in this file with LangChain's init_chat_model.
+
+    Same constructor as the course examples (init_chat_model), with two Claude-specific
+    differences:
+      - no `temperature`: Claude Haiku 5.5 rejects any non-default sampling value (HTTP 400);
+      - `effort` instead, which controls how much the model thinks.
+
+    Returns a LangChain chat model. Callers use `.with_structured_output(...)` on it.
+    Nothing is sent over the network until the model is invoked.
+    """
+    # Imported here so scraping without the LLM fallback doesn't load LangChain at all.
+    from langchain.chat_models import init_chat_model
+
+    if LLM_PROVIDER == "anthropic":
+        return init_chat_model(
+            LLM_MODEL,
+            model_provider="anthropic",
+            max_tokens=LLM_MAX_TOKENS,
+            effort=LLM_EFFORT,
+        )
+    # Local models (Ollama) accept temperature, so pin it to 0 for repeatable output.
+    return init_chat_model(LLM_MODEL, model_provider=LLM_PROVIDER, temperature=0)
+
+
+# ===== Store list (config/stores.yaml) =====
+class StoreConfig(BaseModel):
+    """One entry of config/stores.yaml. Only `domain` is required."""
+
+    domain: str = Field(description="Store domain without 'www.', e.g. 'pcshop.ge'")
+    enabled: bool = Field(True, description="False = never scraped")
+    sitemap: str | list[str] = Field(
+        "auto", description="'auto' = find sitemaps via robots.txt and common paths; else URL(s)"
+    )
+    notes: str = Field("", description="Free text shown in docs/stores.md")
+    status: str | None = Field(
+        None, description="Known status of a disabled store, shown in docs/stores.md"
+    )
+    delay: float = Field(
+        REQUEST_DELAY_S, description="Seconds between requests; a larger Crawl-delay wins"
+    )
+    lang: str = Field("en", description="Preferred language when the store has several")
+    mixed: bool = Field(
+        False, description="General store or marketplace: keep only tech-category products"
+    )
+    exclude: str | None = Field(None, description="Regex of out-of-scope URLs for this store")
+    product_url_pattern: str | None = Field(
+        None, description="Regex: only URLs matching it are product pages"
+    )
+    start_urls: list[str] = Field(
+        default_factory=list, description="Category pages to crawl when there is no sitemap"
+    )
+
+    @field_validator("domain")
+    @classmethod
+    def _clean_domain(cls, value: str) -> str:
+        """Accept 'https://www.x.ge/' too: store the bare domain 'x.ge'."""
+        value = value.strip().lower().removeprefix("https://").removeprefix("http://")
+        return value.strip("/").removeprefix("www.")
+
+    @property
+    def base_url(self) -> str:
+        """Home page URL, e.g. 'https://pcshop.ge'."""
+        return f"https://{self.domain}"
+
+
+def load_stores(path: Path = STORES_FILE) -> list[StoreConfig]:
+    """Read config/stores.yaml and return its entries in file order.
+
+    An entry can be a mapping ({domain: ..., enabled: ...}) or just a domain string.
+    """
+    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    return [
+        StoreConfig(domain=entry) if isinstance(entry, str) else StoreConfig(**entry)
+        for entry in data.get("stores", [])
+    ]
+
+
+def select_stores(domains: list[str] | None, path: Path = STORES_FILE) -> list[StoreConfig]:
+    """Pick stores to run.
+
+    With no domains: every enabled store in config/stores.yaml. With domains: those stores,
+    even if disabled (an explicit request wins), and unknown domains with default settings
+    so a new store can be tried before it is added to the file.
+    """
+    stores = load_stores(path)
+    if not domains:
+        return [s for s in stores if s.enabled]
+    by_domain = {s.domain: s for s in stores}
+    selected = []
+    for name in domains:
+        wanted = StoreConfig(domain=name)  # normalizes "www.x.ge" -> "x.ge"
+        selected.append(by_domain.get(wanted.domain, wanted))
+    return selected

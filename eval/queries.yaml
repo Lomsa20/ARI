@@ -1,0 +1,5 @@
+# Realistic user requests + what a good answer should contain. Fill in during week 3.
+- query: "budget 1TB NVMe SSD for a laptop under 150 GEL"
+  expect_category: storage
+- query: "10x BC547 transistors and a breadboard"
+  expect_category: components

@@ -1,152 +1,223 @@
 # CLAUDE.md
 
-Guidance for Claude Code when working in this repository.
+Guidance for Claude Code in this repository. The full project spec is `docs/agent_spec.json` (v2.0); this file summarizes it and records the decisions made since. Read both before working.
 
 ## What this is
 
-A course project (Higgs): an AI shopping agent for Georgian online tech stores. A user describes what they need in plain language ("a cheap 1 TB NVMe for a laptop", "10× BC547 transistors and a breadboard"), and the agent recommends matching products with price, store and link.
+A course project (Higgs AI agent course): a shopping agent for Georgian online tech stores. The user describes what they need in plain language, in Georgian or English. The agent finds matching products across stores, compares prices, and recommends the best options with links.
 
-Coverage: IT and electronics broadly. That means PC parts, peripherals, dev boards, cables, and discrete components such as transistors, resistors and ICs. Index as many Georgian stores as possible.
+- **Stores:** every Georgian online tech store that allows automated access. Adding a store means adding its domain to `config/stores.yaml`, not writing code.
+- **Products:** PC parts and computers, peripherals, networking, cables, development boards, electronic components, power, tools (taxonomy in `catalog/categories.py`).
+- **Non-goals:** bypassing bot protection, checkout or payments, user accounts, hand-written per-store scrapers, a web UI before the CLI agent works.
+- Solo project, under a month. Work milestone by milestone (bottom of this file).
 
-Constraints: solo developer, under a month. Prefer simple, working, demo-able code over abstraction. Ship a vertical slice early (1 store → catalog → search → agent → CLI), then add stores.
+## Rules for every session
+
+- **Comment all code** by the rules in "Code comments" below. This is a course project and the author must be able to explain every line.
+- Work milestone by milestone and **run `pytest` after each**. Keep this file and `docs/stores.md` current as you go.
+- **Secrets:** never read or edit `.env` or `.env.example`; the user maintains both. Never print keys or put them in logs or error messages.
+- The User-Agent contact address comes only from `HIGGS_CONTACT` in `.env`. Never write an address into code or config.
+- **Tests never use the network** in the default run: HTTP, Tavily and LLM calls are faked (`tests/conftest.py`). Live tests carry `@pytest.mark.live` and run only with `pytest -m live`.
+- Never bypass bot protection: such stores are recorded as `blocked`.
+- **LLM calls:** don't make live LLM calls until the user confirms the Anthropic key works (as of 2026-11-20 it was rejected with 401). Don't pull `qwen3:8b`; `nomic-embed-text` may be pulled at M2.
 
 ## Architecture
 
 ```
-store sites ──► scrapers/<store>.py ──► normalize ──► catalog (SQLite)
-                                                        │
-                                       embed (Ollama nomic-embed-text)
-                                                        ▼
-                                              vector index (on disk)
-                                                        │
-user ──► agent loop (LLM via thin interface) ──► tools: search / filter / compare / get_product
-                       │
-         ClaudeLLM (claude-haiku-5-5)  |  OllamaLLM (qwen3:8b)
+config/stores.yaml -> scrapers/pipeline.py -----------------------------> catalog (SQLite, data/catalog.db)
+                       check_access -> discover -> fetch                     products, products_fts (FTS5),
+                       -> extract_jsonld -> extract_llm_fallback             llm_cache, store_status
+                       -> normalize -> store
+                                                                             -> search (M2): FTS5 BM25 + Chroma
+user -> agent graph (M3, LangGraph): parse_request -> search_catalog            vectors, fused with RRF
+          -> evaluate -> router -> (search_catalog | web_search | recommend)
 ```
 
-1. **Scrapers**: one module per store. Each implements the same interface and yields `Product` records. Store-specific parsing stays inside the store's module.
-2. **Catalog**: SQLite, using the normalized schema below. Upsert on `(store, url)`. Keep `scraped_at` so stale or out-of-stock items can be filtered.
-3. **Embeddings**: computed locally through Ollama with `nomic-embed-text`. Embed a text built from name, category and key specs, not the raw HTML. Re-embed only new or changed products (hash the embed text).
-4. **Agent**: the LLM gets the user request and calls tools (`search_products`, `filter_products`, `compare_products`, `get_product`). It answers only from tool results and never invents products, prices or URLs.
-5. **LLM interface**: `agent/llm/base.py` defines one small protocol, roughly `chat(messages, tools) -> (text, tool_calls)`. Each backend is an adapter behind it. The agent loop must not import `anthropic` or `ollama` directly.
+Pipeline order everywhere: **scrape -> catalog -> search -> agent**.
 
-### Normalized product schema
+## Scraping pipeline (`src/higgs_agent/scrapers/`)
 
-| field | type | notes |
+`pipeline.run_store()` runs these steps for one store:
+
+1. **check_access**: robots.txt and the home page. A bot challenge, robots.txt forbidding the whole site, or HTTP 401/403 makes the store `blocked`. A TLS, DNS or connection failure makes it `unreachable`.
+2. **discover** (`discover.py`):
+   - Sitemaps come from robots.txt; if those are missing or broken, it tries `/sitemap.xml` and other common paths. Sitemap indexes and `.xml.gz` files are followed, and only product child sitemaps are read when an index has them.
+   - Out-of-scope sections and filtered listing URLs (`/vendor=apple/`) are dropped.
+   - When a sitemap mixes page types, product URLs are recognized by URL shape (only if that covers at least 20% of the sitemap) or by sampling URL patterns.
+   - One language version per product is kept: hreflang `en`, else `/en/`, deduplicated by product id.
+   - With no sitemap at all, it falls back to a breadth-first crawl.
+3. **fetch** (`http.py`, PoliteClient): see "Politeness" below. Pages are cached gzipped in `data/raw/<domain>/`; `--fresh` ignores the cache. Sitemaps are always fetched fresh.
+4. **extract_jsonld** (`jsonld.py`):
+   - Reads schema.org Product data: `@graph`, offer lists, `AggregateOffer`, `priceSpecification` (pcshop.ge), and `ProductGroup` variants. With several Products on a page, it picks the one matching the page URL.
+   - A Product is usable when it has a name and a price. An empty JSON-LD name falls back to `og:title`, `<h1>` or `<title>` (megatechnica.ge).
+   - Specs come from 2-column spec tables, including grouped cells with `Key: value<br>` lines (pcshop.ge), and from `<dl>` lists.
+5. **extract_llm_fallback** (`llm_extract.py`): only for pages without usable JSON-LD. It sends the trimmed page text (title, meta tags, breadcrumbs, main text up to 6,000 chars) through `with_structured_output(ExtractedProduct, method="json_schema")`. It is capped by `LLM_PAGES_PER_STORE` (200) real calls per store per run and cached by URL + content hash in `llm_cache`. After 3 LLM errors in a row, or any 401/403, the fallback is switched off for the run.
+6. **normalize** (`catalog/normalize.py`, `catalog/categories.py`):
+   - Prices: `'1 299,00 ₾'` becomes 1299.0. A non-GEL price is stored as null and logged.
+   - Part numbers: shown form plus normalized form (uppercase, spaces and hyphens removed). Sizes (`64GB`, `2x16GB`) and standards (`DDR5`, `CL36`, `AX3000`) are excluded.
+   - Brand and MPN come from JSON-LD, else from spec rows (Brand / Part Number / მწარმოებელი).
+   - URLs lose tracking parameters.
+   - Category: keyword rules first (store breadcrumb deepest level first, then name, then URL); products no rule matches are classified by the LLM in batches of 40 (cached).
+   - Scope check: drop out-of-scope breadcrumbs; in `mixed: true` stores, also drop `other`.
+7. **store**: `db.upsert()` by canonical URL, keeping the FTS5 index in sync.
+
+Then the store's status is saved in `store_status`, and `docs/stores.md` is regenerated between its `stores-table` markers. Hand-written notes outside the markers are kept.
+
+**Statuses:**
+
+| Status | Meaning | Next run |
 |---|---|---|
-| `id` | str | stable hash of `store + url` |
-| `name` | str | as shown on the site (Georgian or English) |
-| `price` | float | GEL. Store the current price; a sale price goes in `old_price` |
-| `old_price` | float \| None | |
-| `currency` | str | `"GEL"` |
-| `store` | str | slug, e.g. `"alta"` |
-| `url` | str | absolute product URL |
-| `category` | str | mapped to *our* taxonomy (see `catalog/categories.py`), with the raw store category kept in `specs["_raw_category"]` |
-| `specs` | dict (JSON) | key/value pairs, keys normalized where cheap (`capacity_gb`, `socket`, `package` …) |
-| `in_stock` | bool \| None | None = unknown |
-| `scraped_at` | datetime | UTC |
+| `works` | at least 50% of fetched pages have usable JSON-LD | scraped |
+| `needs_fallback` | fewer than 50%, or no product URLs found | scraped |
+| `blocked` | bot challenge or robots.txt | skipped unless `--recheck` |
+| `unreachable` | TLS, DNS or connection failure, with the reason in notes | retried |
 
-Validate it with a Pydantic model (`catalog/models.py`). Scrapers must emit that model and nothing else.
+**Politeness:**
 
-## Tech stack
+- robots.txt is obeyed, including `*` wildcards (via protego).
+- At most 1 request/second per store; a store's `delay` or a larger Crawl-delay wins.
+- Requests time out after 15 s.
+- Up to 3 retries with exponential backoff on 429, 5xx and timeouts. Bot challenges are never retried.
+- The User-Agent is `higgs-agent/0.1 (student project; contact: $HIGGS_CONTACT)`.
+- A failing page or store is logged and skipped; it never stops the run. Logs go to `data/logs/higgs.log`.
 
-- Python 3.11+, Linux. Dependencies in `pyproject.toml`; use a local `.venv`.
-- Scraping: `httpx` + `selectolax` (or BeautifulSoup). Use Playwright only for stores that need JavaScript rendering.
-- Storage: SQLite (`data/catalog.db`). Vectors: numpy arrays or `sqlite-vec`. The catalog is small, so brute-force cosine similarity is fine.
-- Local models: Ollama at `http://localhost:11434` (`ollama pull nomic-embed-text`, `ollama pull qwen3:8b`).
-- Cloud LLM: the `anthropic` Python SDK, model **`claude-haiku-5-5`**.
-- CLI: `typer`. A UI (Streamlit or Gradio) is optional and only gets added once the CLI works.
+**Store config** (`config/stores.yaml`): `domain` (required), `enabled`, `sitemap` (`auto` or URLs), `notes`, `status` (known status of disabled stores), `delay`, `lang`, `mixed`, `exclude`, `product_url_pattern`, `start_urls`. Store quirks go into these keys, never into per-store code.
 
-## Claude API notes (claude-haiku-5-5)
+## Catalog (`src/higgs_agent/catalog/`)
 
-- Create the client with `anthropic.Anthropic()`, which reads `ANTHROPIC_API_KEY` from the environment. Load `.env` with `python-dotenv` at startup. Never hardcode keys.
-- Implement the agent with tool use: a manual `while stop_reason == "tool_use"` loop inside `ClaudeLLM`, so it maps cleanly onto the shared interface. Return **all** `tool_result` blocks for one turn in a single user message. A failed tool returns `is_error: true` instead of being dropped.
-- Set `strict: true` on tool definitions, which needs `additionalProperties: false` and `required`. Parse tool inputs as JSON; never string-match them.
-- Thinking is adaptive and on by default on Haiku 5.5, and effort defaults to `medium`. Set `output_config={"effort": ...}` explicitly; `low` is usually enough here. Do not send `budget_tokens`, `temperature`, `top_p` or `top_k` (they return 400).
-- No assistant prefill (400). Control output format through the system prompt or structured outputs.
-- Always check `stop_reason`, including `refusal` and `max_tokens`, before reading `content`.
-- Cache the stable system prompt and tool list with `cache_control`. Keep anything volatile, such as dates, out of the system prompt.
-- Use `max_tokens` of about 4000 for a recommendation turn.
+`Product` (`models.py`) follows the spec schema:
 
-## Ollama / qwen3:8b notes
+| Field | Type |
+|---|---|
+| `id` | hash of the canonical URL |
+| `store`, `url` (unique key), `name` | str |
+| `brand`, `subcategory` | str or None |
+| `category` | top-level taxonomy key |
+| `price_gel`, `original_price_gel` | float or None |
+| `in_stock` | bool or None |
+| `part_numbers`, `part_numbers_normalized` | list[str] |
+| `specs` | dict[str, str]; includes `store_category`, the store's breadcrumb |
+| `description` | ≤ 2,000 chars |
+| `image_url` | str or None |
+| `source` | `jsonld` / `llm` / `web` |
+| `scraped_at` | datetime |
 
-- `OllamaLLM` uses Ollama's `/api/chat` with `tools`. qwen3 is weaker at multi-step tool use, so keep tool schemas small and flat, and cap the loop at about 6 iterations.
-- qwen3 can emit `<think>…</think>`; strip it before showing output.
-- `nomic-embed-text` works best with task prefixes: `search_document: ` for products and `search_query: ` for queries. It is English-centric, so Georgian-only product names will retrieve poorly. Mitigations: embed the specs and category too, and add keyword or BM25 search over names as a hybrid fallback.
+**Addition to the spec:** `group_key` groups the same product across stores for price comparison. It is brand + the manufacturer part number. Without an MPN, it uses brand + the sorted part-number codes in the name; without those, brand + the normalized name. Store SKUs are never used. When unsure, the key leans toward not grouping.
 
-## Scraping rules
+`ProductDraft` holds the raw values a scraper found, before normalization.
 
-- Respect `robots.txt` and each site's terms. Identify with a generic User-Agent. Rate-limit (about 1 request/sec per store) and cache raw HTML in `data/raw/` during development so parsers can be iterated without hitting the site again.
-- Prefer a store's JSON or API endpoints, or the `application/ld+json` product data, over CSS selectors when they are available.
-- Each scraper gets a fixture test: save one listing page and one product page into `tests/fixtures/<store>/` and assert on the parsed output.
-- A broken scraper must not break the pipeline. Log the error, skip that store, and keep its old catalog rows.
+`db.py` tables:
+
+- `products`: JSON columns for lists and dicts.
+- `products_fts`: FTS5 over name, brand, part_numbers_normalized and specs; `unicode61`, so Georgian works; rowid = products rowid.
+- `llm_cache`
+- `store_status`
+
+## Search (M2, `src/higgs_agent/search/`, planned)
+
+- **Keyword:** FTS5 BM25 over name, brand, part numbers and specs.
+- **Semantic:** Chroma at `data/chroma`, with `nomic-embed-text` via Ollama embedding name + brand + category + key specs. Use the `search_document:` / `search_query:` prefixes; re-embed only changed products.
+- **Fusion:** reciprocal rank fusion with k = 60.
+- **Part-number routing:** if `normalize.query_part_numbers()` finds a code, run an exact match on `part_numbers_normalized` first; exact hits rank above everything. Embeddings must not decide part-number matches.
+- **Filters:** `price_gel <= budget` when a budget is given (unknown prices excluded), `in_stock` is not false, category when known. `top_k` = 20.
+
+## Agent graph (M3, `src/higgs_agent/agent/`, planned)
+
+Course patterns to follow:
+
+- `10_iterative_research.py`: loop with a cap.
+- `13_memory_saver.py`: MemorySaver + `thread_id`.
+- `16_research_with_tavily.py`: Tavily via `requests`, skipped when the key is missing.
+- Style: TypedDict state, Annotated reducers, nodes returning partial updates, conditional edges with a mapping dict, one trace line per node: `[node] iteration=<n> candidates=<count> query='<latest query>'`.
+
+**State** (`state.py`):
+
+- `messages` uses `add_messages`.
+- `queries`, `candidates` and `web_results` use a **custom reducer that resets on a sentinel**, which `parse_request` sends. A plain `operator.add` would leak results into the next request, because the checkpointer restores state between turns.
+- Other fields: `request`, `requirements`, `evaluation`, `iteration`, `max_iterations` (3), `recommendation`.
+
+**Nodes:**
+
+- **parse_request**: structured `Requirements`. For a follow-up ("anything cheaper?"), it starts from the previous requirements and applies the change.
+- **search_catalog**: hybrid search with the latest query; new candidates are deduplicated by URL.
+- **evaluate**: structured `Evaluation`: good matches, what's missing, one refined query.
+- **router**: `recommend` if sufficient (≥ 3 good matches, or ≥ 1 in-stock exact part-number match). Else back to `search_catalog` while `iteration < max_iterations`. Else `web_search` if enabled. Else `recommend`, which explains what wasn't found.
+- **web_search**: Tavily, `max_results` 5, `search_depth` basic, at most 1 call per request.
+  - Keep `.ge` domains plus the domains in `config/stores.yaml`, and drop blocked stores.
+  - Extract web products with `source="web"`, labelled unverified.
+  - Log new `.ge` store domains to `docs/stores.md` under "Candidates found by web search". Never add them to the catalog.
+- **recommend**: up to 3 picks, ranked by fit and then price, in the user's language, prices in GEL. The LLM only chooses candidate URLs and writes `why_it_fits` / `trade_offs`. Code fills in name, price, stock and `other_stores` (same `group_key`) from the catalog, and drops any URL not in `candidates` or `web_results`. It says so when there are fewer than 3 good matches.
+
+The models come from `config["configurable"]["llm"]`, so tests can pass a stub; the default is `config.make_chat_model()`. Token usage per request is logged from usage metadata.
+
+## LLM usage (`config.py`)
+
+- Built with `init_chat_model(LLM_MODEL, model_provider=LLM_PROVIDER, ...)`. The defaults are `"anthropic"`, `"claude-haiku-5-5"`. The one-line switches are `"claude-sonnet-5-5"`, or `"ollama"` + `"qwen3:8b"`.
+- **No `temperature`:** Claude Haiku 5.5 rejects any non-default sampling value with HTTP 400. Use `effort` instead (`LLM_EFFORT = "low"`); for Ollama, `temperature=0` is fine.
+- `max_tokens` is set explicitly (4096). Otherwise langchain-anthropic uses the model's 128K maximum.
+- **Always** `with_structured_output(Model, method="json_schema")`, Claude's native structured output. The default `function_calling` mode forces a tool call, which `claude-sonnet-5-5` rejects.
+- Structured-output models have no dict fields: every object needs fixed keys, so use lists of key/value pairs. Optional fields are fine.
+- `Field(description=...)` texts are sent to the model and act as instructions.
+- Never end a message list with an AI message: prefill is rejected (400).
+
+## Dependencies
+
+langchain, langchain-anthropic, langchain-ollama, requests, lxml, pyyaml, pydantic, python-dotenv; dev: pytest, ruff. langgraph, langchain-chroma and chromadb are added at M2/M3. Beyond the spec's list:
+
+- **protego** (robots.txt): Python's `urllib.robotparser` ignores Google-style wildcards, so it would allow URLs that pcshop.ge forbids with `Disallow: /*?`.
+- **typer** (CLI): readable commands and `--help` with little code; it was already in use and works.
+
+## CLI (`higgs <command>`)
+
+| Command | Status |
+|---|---|
+| `scrape [--store DOMAIN]... [--limit N] [--llm/--no-llm] [--llm-budget N] [--fresh] [--recheck] [--workers N]` | done (M1) |
+| `stores`: print the per-store status table | done (M1) |
+| `fixture <product-url>`: save a page as a test fixture (development helper) | done (M1) |
+| `index`: build/refresh FTS5 + Chroma | M2 |
+| `ask "<request>"`: one-shot recommendation | M3 |
+| `chat`: multi-turn chat with memory; `/new` starts a new thread | M3 |
+| `eval`: run `eval/queries.yaml` and print the metrics | M5 |
+
+## Code comments (rules from the spec; follow in every file)
+
+- Module docstring at the top of every file: what the file does and where it fits in the pipeline (scrape -> catalog -> search -> agent), like the docstrings at the top of the course examples.
+- Docstring on every class and function: what it does, its arguments, its return value, and any side effects (network calls, database writes).
+- A block comment before each logical step inside a function, saying what the step does and why.
+- Inline comments on non-obvious lines: regular expressions, LangGraph mechanics (reducers, conditional edges, checkpointer, thread_id), magic numbers (rate limits, RRF k = 60, max_iterations), edge cases (comma decimals in prices, missing JSON-LD fields), and workarounds.
+- When code follows a course pattern, name the course file, e.g. `# Same loop-with-a-cap pattern as course 10_iterative_research.py`.
+- Comment each `add_node`, `add_edge` and `add_conditional_edges` call with the flow it creates.
+- Use `Field(description=...)` on every Pydantic field. With `with_structured_output` these descriptions are sent to the LLM, so they double as instructions to the model.
+- Give each test a docstring describing the scenario and why it matters.
+- Comment the YAML config files (`config/stores.yaml`, `eval/queries.yaml`) too: what each key controls.
+- Long files use section banners like the course examples, e.g. `# ===== Nodes =====`.
+- Avoid: comments that restate the code, commented-out dead code, and stale comments. When code changes, update or delete its comments in the same edit.
 
 ## Repo layout
 
 ```
-.
-├── CLAUDE.md
-├── README.md
-├── pyproject.toml
-├── .env.example            # ANTHROPIC_API_KEY=, OLLAMA_HOST=, LLM_BACKEND=claude|ollama
-├── .gitignore
-├── src/higgs_agent/
-│   ├── config.py           # loads .env, settings (model names, paths, backend)
-│   ├── catalog/
-│   │   ├── models.py       # Product (Pydantic)
-│   │   ├── categories.py   # our taxonomy + store→taxonomy mapping
-│   │   └── db.py           # SQLite schema, upsert, queries/filters
-│   ├── scrapers/
-│   │   ├── base.py         # BaseScraper: iter_listing_urls(), parse_product(), run()
-│   │   ├── http.py         # shared client: rate limit, retries, raw-HTML cache
-│   │   └── <store>.py      # one file per store
-│   ├── search/
-│   │   ├── embeddings.py   # Ollama nomic-embed-text client
-│   │   ├── index.py        # build/update vector index, cosine top-k
-│   │   └── hybrid.py       # vector + keyword merge, then filters
-│   ├── agent/
-│   │   ├── llm/
-│   │   │   ├── base.py     # LLM protocol + Message/ToolCall types
-│   │   │   ├── claude.py   # ClaudeLLM (anthropic SDK, claude-haiku-5-5)
-│   │   │   └── ollama.py   # OllamaLLM (qwen3:8b)
-│   │   ├── tools.py        # tool schemas + implementations (call catalog/search)
-│   │   ├── prompts.py      # system prompt
-│   │   └── loop.py         # backend-agnostic agent loop
-│   └── cli.py              # `scrape`, `index`, `ask`, `chat`
-├── data/                   # gitignored: catalog.db, index, raw/
-├── tests/
-│   ├── fixtures/<store>/
-│   ├── test_scrapers.py
-│   ├── test_search.py
-│   └── test_agent_tools.py
-└── eval/
-    └── queries.yaml        # ~20 realistic requests + expected categories/products
+config/stores.yaml           store domains + options (commented)
+docs/agent_spec.json         the project spec (v2.0)
+docs/stores.md               per-store status (generated table) + research notes
+src/higgs_agent/
+  config.py                  settings, model factory, User-Agent, store list
+  catalog/  models.py  categories.py  normalize.py  db.py
+  scrapers/ http.py  discover.py  jsonld.py  llm_extract.py  pipeline.py
+  search/   (M2) embeddings.py  index.py  hybrid.py
+  agent/    (M3) models.py  state.py  nodes.py  router.py  web_search.py  prompts.py  graph.py
+  cli.py
+tests/      conftest.py (FakeSession, StubLLM), one test file per module, test_live.py,
+            fixtures/<store>/product1.html.gz + .url (real pages)
+eval/queries.yaml            (M5)
+data/                        gitignored: catalog.db, raw/, chroma/, logs/
 ```
 
-## Commands
+## Milestones
 
-```bash
-python -m venv .venv && source .venv/bin/activate
-pip install -e ".[dev]"
-cp .env.example .env              # then fill in ANTHROPIC_API_KEY
-
-higgs scrape --store alta         # or --all
-higgs index                       # embed new/changed products
-higgs ask "budget 1TB NVMe for a laptop under 150 GEL"
-higgs chat --backend ollama       # interactive, local model
-pytest
-```
-
-## Conventions
-
-- Type hints everywhere. `ruff` for lint and format.
-- Every recommendation shown to the user includes price, store and URL taken from the catalog.
-- Keep secrets in `.env` only (gitignored). `.env.example` lists the variable names with empty values.
-- Don't commit `data/`.
-
-## Suggested timeline (≈4 weeks)
-
-1. **Week 1:** schema, SQLite, HTTP helper, and the first 2 scrapers with fixture tests.
-2. **Week 2:** embeddings, the index, hybrid search, and the tools tested without an LLM.
-3. **Week 3:** the LLM interface, the Claude and Ollama backends, the agent loop and the CLI. Write the eval queries.
-4. **Week 4:** more stores, category mapping cleanup, and an optional UI, demo and write-up.
+| Milestone | Done when | Status |
+|---|---|---|
+| M1 Generic scraper on pcshop.ge | `scrape --store pcshop.ge` fills the catalog, tests pass, `docs/stores.md` lists pcshop.ge | done, except the live LLM-fallback test, which waits for the API key |
+| M2 Search | `index` builds both indexes, exact part numbers rank first, fusion tests pass | next |
+| M3 LangGraph agent | `ask` returns grounded picks (fixture and real catalog); `chat` handles "anything cheaper?" | |
+| M4 Coverage | ee.ge, zoommer.ge and a component shop reported; web_search works | |
+| M5 Evaluation and demo | `eval` meets targets (0 hallucinated URLs, 0 budget violations, top-3 hit rate ≥ 0.8); README | |

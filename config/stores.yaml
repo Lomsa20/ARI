@@ -1,0 +1,66 @@
+# Georgian online stores selling IT and electronics.
+#
+# Adding a store = adding its domain here; no code. `higgs scrape --store <domain>` then
+# runs the generic pipeline on it and records the result in docs/stores.md.
+#
+# Keys (only `domain` is required):
+#   domain               store domain without "www.", e.g. pcshop.ge
+#   enabled              false = never scraped (known blocked, out of scope, ...). Default true
+#   sitemap              "auto" (default): read sitemap URLs from robots.txt, else try
+#                        /sitemap.xml and other common paths. Or give a URL / list of URLs.
+#   notes                free text, shown in the docs/stores.md table
+#   status               only for disabled stores: the known status shown in docs/stores.md
+#                        (works / needs_fallback / blocked / unreachable). Enabled stores get
+#                        their status from the pipeline.
+#   delay                seconds between requests to this store (default 1 = 1 request/second);
+#                        a larger robots.txt Crawl-delay wins
+#   lang                 preferred language when the store has several (default en: the
+#                        embedding model handles English best)
+#   mixed                true for general stores and marketplaces: keep only products that
+#                        map to one of our tech categories (default false)
+#   exclude              regex: extra URL filter for out-of-scope sections of this store
+#   product_url_pattern  regex: only URLs matching it are product pages
+#   start_urls           category pages to crawl when the store has no sitemap
+
+stores:
+  # --- PC parts and consumer electronics -------------------------------------------------
+  - domain: pcshop.ge
+  - domain: ee.ge
+    delay: 5 # robots.txt asks for Crawl-delay 5, but the line is malformed so no parser reads it
+  - domain: zoommer.ge
+  - domain: itworks.ge
+  - domain: gstore.ge
+  - domain: luckystore.ge
+  - domain: pclion.ge
+  - domain: breezy.ge
+  - domain: veli.store
+    mixed: true # general store: keep only products in our tech categories
+  - domain: megatechnica.ge
+    mixed: true # mostly home appliances
+  - domain: elshop.ge
+  - domain: chip.ge
+
+  # --- Electronic components ------------------------------------------------------------
+  - domain: dac.ge # names/specs are in meta tags; prices are loaded by JavaScript
+
+  # --- Not scraped ------------------------------------------------------------------------
+  - domain: extra.ge
+    enabled: false
+    mixed: true
+    status: works
+    notes: marketplace with ~250k products in unfiltered sitemaps; category pages load
+      products with JavaScript, so a tech-only crawl is not possible
+  - domain: alta.ge
+    enabled: false
+    status: blocked
+    notes: Cloudflare bot challenge on every page except robots.txt
+  - domain: ultra.ge
+    enabled: false
+    status: blocked
+    notes: Cloudflare bot challenge
+  - domain: mymarket.ge
+    enabled: false
+    status: blocked
+    notes: Cloudflare bot challenge (vendoo.ge redirects here)
+  - domain: eleqtroni.ge # enabled on purpose: unreachable stores are retried on every run
+    notes: cables and accessories; TLS certificate expired on 2026-11-19
