@@ -39,6 +39,7 @@ stores:
     mixed: true # mostly home appliances
   - domain: elshop.ge
   - domain: chip.ge
+  - domain: comphouse.ge # PC parts (WooCommerce); found by the web-search test on 2026-11-21
 
   # --- Electronic components ------------------------------------------------------------
   - domain: dac.ge # names/specs are in meta tags; prices are loaded by JavaScript

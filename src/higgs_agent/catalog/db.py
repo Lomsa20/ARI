@@ -99,14 +99,21 @@ _COLUMNS = (
 def connect(path: Path | str | None = None) -> sqlite3.Connection:
     """Open (and create if needed) the catalog database.
 
-    `path=":memory:"` gives a throwaway database for tests. check_same_thread=False lets
-    the pipeline's worker threads share one connection; they serialize writes with a lock.
+    `path=":memory:"` gives a throwaway database for tests. Several scrapers may write at
+    the same time (threads, or separate `higgs scrape` processes, one per store), so:
+      - timeout=30: a writer waits up to 30 s for another writer's lock instead of failing
+        at once with "database is locked" (the default wait is 5 s);
+      - WAL journal mode: readers (e.g. `higgs find`) don't block writers and vice versa.
+    check_same_thread=False allows the connection to be created in one thread and used in
+    another (tests and the CLI do this).
     """
     path = path or DB_PATH
     if str(path) != ":memory:":
         Path(path).parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(path, check_same_thread=False)
+    conn = sqlite3.connect(path, timeout=30, check_same_thread=False)
     conn.row_factory = sqlite3.Row  # rows behave like dicts: row["name"]
+    if str(path) != ":memory:":
+        conn.execute("PRAGMA journal_mode=WAL")  # stored in the file; harmless to repeat
     conn.executescript(SCHEMA)
     return conn
 
