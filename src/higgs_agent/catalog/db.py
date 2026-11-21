@@ -9,6 +9,8 @@ Tables:
   llm_cache     LLM extraction/classification results, so unchanged pages cost nothing
   store_status  last pipeline result per store (works / needs_fallback / blocked /
                 unreachable); docs/stores.md is generated from it
+  store_candidates  domains that might be stores we're missing: suggested on the web page
+                or found by `higgs discover`; vetted and onboarded by stores/discovery.py
 
 Pipeline position: scrape -> [catalog] -> search -> agent. The pipeline writes here;
 search (M2) and the agent (M3) read.
@@ -67,6 +69,15 @@ CREATE TABLE IF NOT EXISTS llm_cache (
     key        TEXT PRIMARY KEY,  -- e.g. hash of URL + page content
     value      TEXT NOT NULL,     -- JSON result
     created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS store_candidates (
+    domain     TEXT PRIMARY KEY,     -- bare domain, e.g. "newshop.ge"
+    source     TEXT NOT NULL,        -- web-form | ddgs: "<query>"
+    status     TEXT NOT NULL,        -- queued | passed | failed | approved | added
+    reason     TEXT,                 -- why it failed, or what the checks found
+    found_at   TEXT NOT NULL,
+    checked_at TEXT
 );
 
 CREATE TABLE IF NOT EXISTS store_status (
@@ -261,3 +272,48 @@ def load_store_statuses(conn: sqlite3.Connection) -> dict[str, StoreStatus]:
     """All recorded store results, keyed by domain."""
     rows = conn.execute("SELECT * FROM store_status").fetchall()
     return {row["domain"]: StoreStatus(**dict(row)) for row in rows}
+
+
+# ===== Store candidates (the discovery queue) =====
+@dataclass
+class StoreCandidate:
+    """A domain waiting to be vetted, or the outcome of vetting it."""
+
+    domain: str
+    source: str
+    status: str
+    reason: str | None
+    found_at: str
+    checked_at: str | None
+
+
+def add_candidate(conn: sqlite3.Connection, domain: str, source: str) -> bool:
+    """Queue a domain for vetting. Returns False if it is already in the queue (any status).
+
+    Side effect: inserts into store_candidates and commits.
+    """
+    cursor = conn.execute(
+        "INSERT OR IGNORE INTO store_candidates (domain, source, status, found_at) "
+        "VALUES (?, ?, 'queued', ?)",
+        (domain, source, _now()),
+    )
+    conn.commit()
+    return cursor.rowcount == 1
+
+
+def load_candidates(conn: sqlite3.Connection, status: str | None = None) -> list[StoreCandidate]:
+    """Candidates, oldest first; only those with `status` when given."""
+    sql = "SELECT * FROM store_candidates" + (" WHERE status = ?" if status else "")
+    rows = conn.execute(sql + " ORDER BY found_at", (status,) if status else ()).fetchall()
+    return [StoreCandidate(**dict(row)) for row in rows]
+
+
+def update_candidate(
+    conn: sqlite3.Connection, domain: str, status: str, reason: str | None = None
+) -> None:
+    """Record a vetting outcome for a candidate. Side effect: updates the row and commits."""
+    conn.execute(
+        "UPDATE store_candidates SET status = ?, reason = ?, checked_at = ? WHERE domain = ?",
+        (status, reason, _now(), domain),
+    )
+    conn.commit()

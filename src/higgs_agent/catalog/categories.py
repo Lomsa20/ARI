@@ -159,8 +159,13 @@ _RULES: list[tuple[str, str, str | None]] = [
     (
         (
             r"(?:laptop|notebook|macbook)\b.{0,40}\b(?:bags?|cases?|sleeves?|stands?|backpacks?|"
-            r"covers?)\b|laptop[ -]accessor|cooling pad|laptop cooler|\bbackpacks?\b|"
-            r"\bsleeves?\b|\bbags?\b|ჩანთ"
+            r"covers?)\b|(?:laptop|notebook)[ -]?accessor|cooling pad|(?:laptop|notebook) cooler|"
+            r"\bcaddy\b|briefcase|handbag|"
+            r"\bbackpacks?\b|"
+            r"\bsleeves?\b|\bbags?\b|ჩანთ|"
+            # Georgian "a laptop's ..." / "for a laptop" (ლეპტოპის, ლეპტოპისთვის) name an
+            # accessory, as does სადგამი (stand); the laptop itself is ლეპტოპი.
+            r"ლეპტოპის|ნოუთბუქის|სადგამ"
         ),
         "computers",
         "laptop_accessory",
@@ -248,13 +253,20 @@ _RULES: list[tuple[str, str, str | None]] = [
         "switch",
     ),
     # --- Computers before PC components: laptop names list their CPU, RAM and SSD.
-    # Also before tablets: pcshop.ge files laptops under "Ultraslim and Tablet Notebooks" ---
+    # Also before tablets: pcshop.ge files laptops under "Ultraslim and Tablet Notebooks".
+    # Laptop RAM first: "Notebook Memory" sections and SODIMM modules are RAM ---
+    (r"(?:notebook|laptop) memory|\bso-?dimm\b", "pc_components", "ram"),
+    # Not for peripherals and parts that carry a laptop series name ("Lenovo Legion H600
+    # headset", "CPU fan for HP Probook"): the lookahead skips texts that mention them ---
     (
-        (
+        r"^(?!.*(?:monitor|მონიტორ|headset|headphone|\bmouse\b|keyboard|მაუს|კლავიატურ|"
+        r"ყურსასმენ|\bfan\b|surge|\bpen\b))(?=.*(?:"
+        + (
             r"laptop|notebook|ლეპტოპ|ნოუთბუქ|macbook|chromebook|ultrabook|ideapad|thinkpad|"
             r"vivobook|zenbook|inspiron|latitude|pavilion|elitebook|probook|expertbook|"
             r"\blegion\b|victus"
-        ),
+        )
+        + _END,
         "computers",
         "laptop",
     ),
@@ -487,6 +499,10 @@ def map_category(
         return OUT_OF_SCOPE_CATEGORY, None
     name_hit = classify(name) if name else None
     for level in reversed(breadcrumbs):
+        if _same_text(level, name) or _CATCH_ALL.match(level):
+            # comphouse.ge ends its breadcrumb with the product name itself; catch-all
+            # sections ("Other Notebook Options") say nothing about the product.
+            continue
         if hit := classify(level):
             # A broad section ("Dev boards", "Cables") gives no subcategory; the name may
             # refine it within the same category ("Arduino Uno" -> arduino).
@@ -504,6 +520,15 @@ def map_category(
     if url and (hit := classify(url_words(url))):
         return hit
     return None
+
+
+# Catch-all store sections: "Other Notebook Options", "Misc", "სხვა" (Georgian "other").
+_CATCH_ALL = re.compile(r"^\s*(?:other|misc|miscellaneous|სხვა)\b", re.IGNORECASE)
+
+
+def _same_text(a: str, b: str) -> bool:
+    """True if two texts differ only in case and punctuation ('14-16″' vs '14-16"')."""
+    return re.sub(r"\W+", "", a.lower()) == re.sub(r"\W+", "", b.lower())
 
 
 def check_category_target(target: str) -> str:

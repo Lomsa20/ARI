@@ -306,7 +306,7 @@ def exact_part_number_matches(
 def concept_matches(
     conn: sqlite3.Connection, concepts: list[Concept], filters: Filters, limit: int
 ) -> list[Product]:
-    """Products matching every concept, best first.
+    """Products matching every concept: up to `limit` per query, so the list can be longer.
 
     A concept is matched by one of its FTS alternatives, or, if it has a category, by
     being filed in that category. SQLite can't OR an FTS5 MATCH with an ordinary
@@ -342,7 +342,10 @@ def concept_matches(
                     [*args, *condition[1], limit],
                 ).fetchall()
             )
-    return list(found.values())[:limit]
+    # Not cut to `limit`: the category query's products come after the word query's, and
+    # cutting here would drop exactly them (real laptops behind laptop stands that say
+    # "ნოუთბუქის"). The caller ranks and cuts.
+    return list(found.values())
 
 
 def partial_matches(

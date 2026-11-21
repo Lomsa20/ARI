@@ -60,6 +60,11 @@ def test_deepest_breadcrumb_wins():
         ("Gembird SPG3-B-6C Surge Protector 5x1.8m", ("cables_and_adapters", "power_cable")),
         ("SFP 1.25G BiDi 60km 1310/1550", ("networking", "network_card")),
         ("Rosin (Flux) 030 35G", ("tools", "soldering")),  # dac.ge
+        ("ლეპტოპის ქვესადგამი", ("computers", "laptop_accessory")),  # "a laptop's stand"
+        ('Lenovo Legion R27qe Gen 2 27" Gaming Monitor', ("peripherals", "monitor")),
+        ("Crucial 16GB DDR5 5600 SODIMM", ("pc_components", "ram")),
+        ("Lenovo Legion H600 Wireless Headset Black", ("peripherals", "headset")),
+        ("Tomtoc Defender A42 Laptop Briefcase 16", ("computers", "laptop_accessory")),
         ("Transistor BC547 B", ("electronic_components", "transistor")),
         ("Push-button 464 B 250V 16A", ("electronic_components", None)),
     ],
@@ -102,6 +107,25 @@ def test_unmatched_products_are_left_for_the_llm():
 def test_breadcrumb_rules_found_in_the_coverage_check(breadcrumbs, expected):
     """Store sections that the 2026-11-21 coverage check (docs/coverage.md) found misfiled."""
     assert map_category(breadcrumbs, name="X 123") == expected
+
+
+def test_breadcrumb_level_that_is_the_product_name_is_skipped():
+    """comphouse.ge ends breadcrumbs with the name; "Laptops" in a bag's name mustn't win."""
+    crumbs = ["ნოუთბუქები / აქსესუარები", "ჩანთები", "DELL Wor Laptops 14-16″"]
+    assert map_category(crumbs, name='DELL Wor Laptops 14-16"') == (
+        "computers",
+        "laptop_accessory",
+    )
+
+
+def test_catch_all_sections_are_skipped():
+    """pcshop.ge's "Notebook Accessories > Other Notebook Options": "Other ..." says nothing,
+    so the level above decides (an accessory, not a laptop)."""
+    crumbs = ["Notebook Accessories", "Other Notebook Options"]
+    assert map_category(crumbs, name="Choetech H055 Aluminium Stand") == (
+        "computers",
+        "laptop_accessory",
+    )
 
 
 def test_name_refines_a_broad_breadcrumb():

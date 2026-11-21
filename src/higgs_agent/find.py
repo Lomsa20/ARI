@@ -153,6 +153,48 @@ def make_local_llm(num_predict: int = 250) -> BaseChatModel:
     )
 
 
+# Extra instruction for the web page, which turns "[2]" into a link to product 2.
+CITE_INSTRUCTION = (
+    " Refer to products only by their number in square brackets, like [2], and recommend "
+    "the best one first."
+)
+
+
+def ai_messages(
+    request: str, products: list[Product], *, cite: bool = False
+) -> list[SystemMessage | HumanMessage]:
+    """The prompt for a recommendation grounded in `products` only (numbered from 1).
+
+    cite=True asks for "[n]" references (the web page links them to the result cards).
+    The reply language is decided here, not left to the model: qwen3 sometimes answered
+    an English request in Georgian when the product names were Georgian.
+    """
+    listing = "\n".join(
+        f"{i}. {p.name} | {p.price_gel if p.price_gel is not None else 'price unknown'} GEL | "
+        f"{p.store} | in stock: {_cells(p)[3]} | source: {_cells(p)[5]} | {p.url}"
+        for i, p in enumerate(products, start=1)
+    )
+    language = "Georgian" if re.search(r"[\u10d0-\u10ff]", request) else "English"
+    system = AI_PROMPT + (CITE_INSTRUCTION if cite else "") + f" Reply in {language}."
+    return [
+        SystemMessage(system),
+        HumanMessage(f"Request: {request}\n\nProducts:\n{listing}"),
+    ]
+
+
+def strip_think(text: str) -> str:
+    """Remove a <think>...</think> block, in case a model ignores reasoning=False."""
+    return re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
+
+
+def ai_unavailable(error: Exception) -> str:
+    """The message shown when the local model can't answer (Ollama down, model missing)."""
+    return (
+        f"AI recommendation unavailable ({type(error).__name__}: {str(error)[:120]}). "
+        f"Is Ollama running, and is the model pulled (ollama pull {LOCAL_LLM_MODEL})?"
+    )
+
+
 def ai_recommendation(
     request: str, products: list[Product], llm: BaseChatModel | None = None
 ) -> str:
@@ -164,27 +206,10 @@ def ai_recommendation(
     """
     if not products:
         return "AI recommendation skipped: there are no products to recommend."
-    listing = "\n".join(
-        f"{i}. {p.name} | {p.price_gel if p.price_gel is not None else 'price unknown'} GEL | "
-        f"{p.store} | in stock: {_cells(p)[3]} | source: {_cells(p)[5]} | {p.url}"
-        for i, p in enumerate(products, start=1)
-    )
     try:
         llm = llm or make_local_llm()
-        # The reply language is decided here, not left to the model: qwen3 sometimes
-        # answered an English request in Georgian when the product names were Georgian.
-        language = "Georgian" if re.search(r"[\u10d0-\u10ff]", request) else "English"
-        answer = llm.invoke(
-            [
-                SystemMessage(f"{AI_PROMPT} Reply in {language}."),
-                HumanMessage(f"Request: {request}\n\nProducts:\n{listing}"),
-            ]
-        )
+        answer = llm.invoke(ai_messages(request, products))
     except Exception as e:  # noqa: BLE001 - Ollama down / model missing must not break `find`
-        return (
-            f"AI recommendation unavailable ({type(e).__name__}: {str(e)[:120]}). "
-            f"Is Ollama running, and is the model pulled (ollama pull {LOCAL_LLM_MODEL})?"
-        )
+        return ai_unavailable(e)
     text = answer.content if isinstance(answer.content, str) else str(answer.content)
-    # Safety net in case a model ignores reasoning=False: drop any <think> block.
-    return re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
+    return strip_think(text)

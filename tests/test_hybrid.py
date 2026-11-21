@@ -213,3 +213,23 @@ def test_nothing_related_is_said_plainly(shop):
     """Gibberish without an index: an honest empty answer."""
     result = hybrid_search(shop, "qqqzzz", vectors=None)
     assert result.kind == "none" and result.products == []
+
+
+def test_category_matches_survive_many_word_matches(catalog):
+    """'ლეპტოპი' (laptop): 70 stands named 'ნოუთბუქის სადგამი' (a laptop's stand) match the
+    word; the real laptop matches only through the synonym's category and must still win."""
+    stands = [
+        product(
+            f"UGREEN ნოუთბუქის სადგამი LP{i}",
+            50.0 + i,
+            category="computers",
+            subcategory="laptop_accessory",
+        )
+        for i in range(70)
+    ]
+    laptop = product(
+        "Lenovo IdeaPad Slim 3 15IRH10", 1899.0, category="computers", subcategory="laptop"
+    )
+    db.upsert(catalog, [*stands, laptop])
+    result = hybrid_search(catalog, "ლეპტოპი 2500 ლარამდე", vectors=None)
+    assert result.parsed.max_price == 2500 and names(result)[0] == laptop.name
