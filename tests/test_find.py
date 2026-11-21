@@ -142,3 +142,12 @@ def test_over_budget_matches_are_reported_as_too_expensive(shop):
         == "Nothing under 500 GEL; the cheapest catalog matches cost from 1,099.00 GEL"
     )
     assert [p.name for p in result.products] == ["MSI GeForce RTX 4060 Ventus 2X 8GB"]
+
+
+def test_ai_reply_language_follows_the_request():
+    """English request -> 'Reply in English'; Georgian letters -> 'Reply in Georgian'."""
+    shown = [product("MSI GeForce RTX 4060", 1099.0, store="pcshop.ge")]
+    for request, language in [("RTX 4060", "English"), ("ვიდეო ბარათი RTX 4060", "Georgian")]:
+        chat = StubChat("ok")
+        ai_recommendation(request, shown, llm=chat)
+        assert chat.prompts[0][0].content.endswith(f"Reply in {language}.")

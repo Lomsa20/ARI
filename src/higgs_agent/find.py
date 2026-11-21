@@ -151,7 +151,7 @@ AI_PROMPT = (
     "Never mention any product, price, store or link that is not in the list, and never "
     "invent specifications. Prices are in GEL. Products marked 'web' come from a live web "
     "search and are unverified: say so if you recommend one. If none of the products fits, "
-    "say that plainly. Reply in the language of the request (Georgian or English)."
+    "say that plainly."
 )
 
 
@@ -163,7 +163,15 @@ def make_local_llm() -> BaseChatModel:
     """
     from langchain_ollama import ChatOllama  # imported here: only needed with --ai
 
-    return ChatOllama(model=LOCAL_LLM_MODEL, base_url=OLLAMA_URL, reasoning=False, temperature=0)
+    # num_predict=250 caps the answer (~3-5 sentences); on a laptop CPU every extra token
+    # costs time, and a runaway answer would keep the user waiting for minutes.
+    return ChatOllama(
+        model=LOCAL_LLM_MODEL,
+        base_url=OLLAMA_URL,
+        reasoning=False,
+        temperature=0,
+        num_predict=250,
+    )
 
 
 def ai_recommendation(
@@ -184,8 +192,14 @@ def ai_recommendation(
     )
     try:
         llm = llm or make_local_llm()
+        # The reply language is decided here, not left to the model: qwen3 sometimes
+        # answered an English request in Georgian when the product names were Georgian.
+        language = "Georgian" if re.search(r"[\u10d0-\u10ff]", request) else "English"
         answer = llm.invoke(
-            [SystemMessage(AI_PROMPT), HumanMessage(f"Request: {request}\n\nProducts:\n{listing}")]
+            [
+                SystemMessage(f"{AI_PROMPT} Reply in {language}."),
+                HumanMessage(f"Request: {request}\n\nProducts:\n{listing}"),
+            ]
         )
     except Exception as e:  # noqa: BLE001 - Ollama down / model missing must not break `find`
         return (
