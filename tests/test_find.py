@@ -132,3 +132,13 @@ def test_cli_find_prints_heading_and_table(shop, monkeypatch):
     out = CliRunner().invoke(cli.app, ["find", "RTX 4060", "--no-web"]).output
     assert "Catalog: 1 good match(es)" in out
     assert "MSI GeForce RTX 4060 Ventus 2X 8GB" in out and "pcshop.ge" in out
+
+
+def test_over_budget_matches_are_reported_as_too_expensive(shop):
+    """'RTX 4060 under 500 GEL': the card exists but costs more; say so instead of 'nothing'."""
+    result = find(shop, "RTX 4060 under 500 GEL", web_search=web_failing)
+    assert (
+        result.heading
+        == "Nothing under 500 GEL; the cheapest catalog matches cost from 1,099.00 GEL"
+    )
+    assert [p.name for p in result.products] == ["MSI GeForce RTX 4060 Ventus 2X 8GB"]

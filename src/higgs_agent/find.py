@@ -3,8 +3,9 @@
 Flow for one request:
   1. Search the catalog (search/keyword.py): exact part numbers, then all-keyword matches.
   2. No good catalog match -> web search fallback (search/web.py), if enabled. When it
-     fails or finds nothing, the user sees "web search unavailable" and, if any, the
-     closest catalog matches instead.
+     fails or finds nothing, the user sees "web search unavailable" and then, if any:
+     catalog matches above the budget ("Nothing under 1500 GEL; ... from 1,599 GEL"),
+     or the closest catalog matches.
   3. Show the products as a table: name, price (GEL), store, in stock, URL, source.
   4. Optional (--ai): one call to a local model (qwen3:8b via Ollama, thinking off) writes
      a short recommendation that may use ONLY the products in the table.
@@ -19,7 +20,7 @@ from __future__ import annotations
 import re
 import sqlite3
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -65,7 +66,7 @@ def find(
         )
         return FindResult(found.good, f"Catalog: {len(found.good)} good match(es){exact}")
 
-    # Step 2: the web, then the closest catalog matches as a last resort. The web query
+    # Step 2: the web (steps 3-4 below are the fallbacks when it gives nothing). The web query
     # leaves out the budget phrase ("under 1500 GEL" only confuses search engines); the
     # budget is applied to the web products afterwards instead.
     web_status = ""
@@ -87,6 +88,22 @@ def find(
             )
         except WebSearchUnavailable as e:
             web_status = f"{WEB_UNAVAILABLE} ({e})"
+    # Step 3: with a budget, say whether matches exist above it ("too expensive" is a
+    # different answer from "not sold here"), and show the cheapest of them.
+    if parsed.max_price is not None:
+        unbudgeted = replace(parsed, max_price=None)
+        # Fetch many matches (500) before sorting by price: the 10 most relevant are not
+        # necessarily the 10 cheapest, and the heading promises the cheapest price.
+        over = search_catalog(conn, unbudgeted, limit=500).good
+        if over:
+            over.sort(key=lambda p: p.price_gel if p.price_gel is not None else float("inf"))
+            return FindResult(
+                over[:limit],
+                f"Nothing under {parsed.max_price:g} GEL; the cheapest catalog matches cost "
+                f"from {over[0].price_gel:,.2f} GEL",
+                web_status,
+            )
+    # Step 4: the closest catalog matches (all keywords but one).
     if found.partial:
         return FindResult(
             found.partial,
