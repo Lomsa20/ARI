@@ -114,6 +114,34 @@ def test_unreachable_store_is_retried_on_the_next_run(catalog):
     assert again.session.calls == [f"{SHOP}/robots.txt"]
 
 
+def dns_failure() -> requests.exceptions.ConnectionError:
+    """The error requests raises when our own network (or DNS) drops out."""
+    return requests.exceptions.ConnectionError("Failed to resolve 'shop.ge' (NameResolutionError)")
+
+
+def test_short_network_outage_mid_run_is_waited_out(catalog):
+    """A DNS failure in the middle of a run is paused and retried, not a dead store.
+
+    On 2026-11-21 six stores were marked unreachable in the same minute because our network
+    dropped for a moment; a long scrape must survive that.
+    """
+    routes = shop_routes()
+    routes[f"{SHOP}/product/1"] = [dns_failure(), dns_failure(), routes[f"{SHOP}/product/1"]]
+    status = run_store(STORE, catalog, client=fake_client(routes))
+    assert status.status == "works" and status.product_count == 1
+
+
+def test_long_outage_keeps_the_products_already_scraped(catalog):
+    """An outage that outlasts every pause ends the run as unreachable, but the products
+    fetched before it (still waiting in the unsaved batch) are written to the catalog."""
+    routes = shop_routes()
+    routes[f"{SHOP}/product/3"] = dns_failure()  # fails on every attempt
+    status = run_store(STORE, catalog, client=fake_client(routes))
+    assert status.status == "unreachable" and "DNS failure" in status.notes
+    assert db.get_product(catalog, f"{SHOP}/product/1") is not None
+    assert status.product_count == 1
+
+
 def test_report_replaces_only_the_generated_table(catalog, tmp_path):
     """docs/stores.md keeps its hand-written notes; only the marked table is regenerated."""
     run_store(STORE, catalog, client=fake_client(shop_routes()))

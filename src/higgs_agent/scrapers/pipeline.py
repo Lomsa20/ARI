@@ -18,7 +18,8 @@ Status rules:
   needs_fallback  fewer than half: most products need the LLM fallback (or no product
                   URLs were found)
   blocked         bot challenge or robots.txt: skipped on later runs (unless --recheck)
-  unreachable     TLS, DNS or connection failure: retried on every run
+  unreachable     TLS, DNS or connection failure: retried on every run. Mid-run failures
+                  are first waited out (OUTAGE_WAITS_S); products saved so far are kept.
 
 Pipeline position: [scrape] -> catalog -> search -> agent.
 """
@@ -28,6 +29,7 @@ from __future__ import annotations
 import logging
 import re
 import sqlite3
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -51,7 +53,13 @@ from higgs_agent.config import (
     user_agent,
 )
 from higgs_agent.scrapers.discover import discover
-from higgs_agent.scrapers.http import BlockedError, PoliteClient, RobotsDisallowed, UnreachableError
+from higgs_agent.scrapers.http import (
+    BlockedError,
+    Page,
+    PoliteClient,
+    RobotsDisallowed,
+    UnreachableError,
+)
 from higgs_agent.scrapers.jsonld import extract_jsonld, looks_like_product_page
 from higgs_agent.scrapers.llm_extract import classify_products, extract_with_llm
 
@@ -60,6 +68,11 @@ log = logging.getLogger(__name__)
 SAVE_BATCH = 25  # products per database write (and per category-classification round)
 MAX_ERRORS_IN_A_ROW = 10  # stop a store when this many pages fail in a row
 LLM_FAILURES_TO_GIVE_UP = 3  # LLM errors in a row before the fallback is switched off
+# Pauses before retrying a page after a connection failure in the middle of a run, about
+# 18 minutes in total. The store answered at the start, so a sudden DNS or connection
+# failure is most likely our own network dropping out (this happened on 2026-11-21: six
+# stores failed in the same minute); waiting it out beats abandoning a 4-hour scrape.
+OUTAGE_WAITS_S = (30, 60, 120, 300, 600)
 
 
 @dataclass
@@ -199,7 +212,13 @@ def _scrape_pages(
     for url in urls:
         # ----- Step 3: fetch -----
         try:
-            page = client.fetch(url)
+            page = _fetch_through_outages(client, url, store.domain)
+        except UnreachableError:
+            # The outage outlasted every pause: save what we have, then let run_store()
+            # mark the store unreachable (it is retried on the next run).
+            if batch:
+                _save_batch(store, conn, batch, stats, llm)
+            raise
         except (requests.RequestException, RobotsDisallowed) as e:
             log.debug("[%s] %s: %s", store.domain, url, e)
             stats.errors += 1
@@ -263,6 +282,22 @@ def _scrape_pages(
             batch = []
     if batch:
         _save_batch(store, conn, batch, stats, llm)
+
+
+def _fetch_through_outages(client: PoliteClient, url: str, domain: str) -> Page:
+    """Fetch one page; if the connection fails mid-run, pause and try again.
+
+    Waits OUTAGE_WAITS_S between attempts. Raises UnreachableError when the failure
+    outlasts every pause, plus everything client.fetch() raises. Side effects: network
+    requests, and sleeping for up to ~18 minutes during an outage.
+    """
+    for wait in OUTAGE_WAITS_S:
+        try:
+            return client.fetch(url)
+        except UnreachableError as e:
+            log.warning("[%s] connection lost (%s); retrying in %d s", domain, e, wait)
+            time.sleep(wait)
+    return client.fetch(url)  # last attempt: an UnreachableError now ends the store's run
 
 
 def _save_batch(
