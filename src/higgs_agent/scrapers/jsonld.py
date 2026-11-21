@@ -79,15 +79,40 @@ def _load_json(raw: str) -> Any:
     return None
 
 
+# The start of a schema.org object inside ordinary JavaScript: {"@context":"https://schema.org"
+# (slashes may be escaped as \/ by PHP's json_encode).
+_EMBEDDED_SCHEMA = re.compile(r'\{\s*"@context"\s*:\s*"https?:(?:\\?/){2}schema\.org')
+
+
+def _embedded_objects(script_text: str) -> list[Any]:
+    """schema.org objects embedded in an inline script, e.g. var result = {..., "jsonld":
+    {"@context": "https://schema.org", "@type": "Product", ...}} (dac.ge does this instead
+    of a ld+json tag). raw_decode parses one JSON value starting at the match and ignores
+    the JavaScript around it."""
+    found = []
+    decoder = json.JSONDecoder(strict=False)
+    for match in _EMBEDDED_SCHEMA.finditer(script_text):
+        try:
+            found.append(decoder.raw_decode(script_text, match.start())[0])
+        except json.JSONDecodeError:
+            continue
+    return found
+
+
 def json_ld_objects(tree: lxml.html.HtmlElement) -> list[dict[str, Any]]:
     """All JSON-LD objects on the page, flattened.
 
-    Stores nest objects in several ways: a top-level list, an "@graph" array (WooCommerce
-    with Yoast), or "mainEntity". All of them are unpacked into one flat list.
+    Read from <script type="application/ld+json"> tags and, failing those, from schema.org
+    objects embedded in other inline scripts. Stores nest objects in several ways: a
+    top-level list, an "@graph" array (WooCommerce with Yoast), or "mainEntity". All of
+    them are unpacked into one flat list.
     """
     queue: list[Any] = []
     for script in tree.xpath('//script[contains(@type, "ld+json")]'):
         queue.append(_load_json(script.text or ""))
+    if not queue:
+        for script in tree.xpath("//script[not(@src) and not(contains(@type, 'ld+json'))]"):
+            queue.extend(_embedded_objects(script.text or ""))
     objects: list[dict[str, Any]] = []
     while queue:
         item = queue.pop(0)
@@ -188,11 +213,13 @@ def _pick_main_product(products: list[dict[str, Any]], page_url: str) -> dict[st
     return None
 
 
-def extract_jsonld(html: str, url: str) -> ProductDraft | None:
+def extract_jsonld(html: str, url: str, title_name: str | None = None) -> ProductDraft | None:
     """A ProductDraft from the page's JSON-LD, or None if there is no usable Product.
 
     Usable = a Product (or ProductGroup) with a name and a price; without a price the
-    pipeline tries the LLM fallback instead.
+    pipeline tries the LLM fallback instead. title_name: the store's `title_name` regex
+    (config/stores.yaml); when it matches the page's og:title, its first group is the
+    product name (for stores whose JSON-LD names are bare codes).
     """
     tree = parse_html(html)
     objects = json_ld_objects(tree)
@@ -234,6 +261,8 @@ def extract_jsonld(html: str, url: str) -> ProductDraft | None:
     # Some stores leave the JSON-LD name empty (megatechnica.ge); the price and stock in
     # the JSON-LD are still good, so take the name from the page itself instead.
     name = clean_text(product.get("name")) or _page_title(tree)
+    if title_name and (match := re.search(title_name, clean_text(meta_tags(tree).get("og:title")))):
+        name = clean_text(match.group(1)) or name
     if not name:
         return None
 

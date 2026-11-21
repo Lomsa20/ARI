@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from higgs_agent.catalog.categories import map_category
 from higgs_agent.catalog.normalize import build_product
 from higgs_agent.scrapers.jsonld import (
     extract_jsonld,
@@ -166,3 +167,29 @@ def test_grouped_spec_cells_are_split_into_their_own_specs():
     specs = spec_table(tree)
     assert specs["Brand"] == "Kingston" and specs["Part Number"] == "KF568C34BWEAK2-32"
     assert "General" not in specs
+
+
+def test_schema_org_object_embedded_in_javascript():
+    """dac.ge has no ld+json tag: the Product sits inside `var result = {..., "jsonld":
+    {...}}` with PHP-escaped slashes. It must still be found, and title_name must replace
+    the bare-code JSON-LD name ("AR001 UNO R3 CH340 CHIP") with the page title's name."""
+    path = FIXTURES / "dac.ge" / "product1.html.gz"
+    html = gzip.decompress(path.read_bytes()).decode("utf-8")
+    assert 'type="application/ld+json"' not in html
+    plain = extract_jsonld(html, "https://dac.ge/en/?product=5599")
+    assert plain.name == "AR001 UNO R3 CH340 CHIP" and plain.currency == "GEL"
+    named = extract_jsonld(
+        html, "https://dac.ge/en/?product=5599", title_name="^DAC Components – (.+)$"
+    )
+    assert named.name == "Development board AR001 UNO R3 CH340"
+    assert map_category([], name=named.name) == ("dev_boards", "arduino")
+
+
+def test_embedded_objects_are_only_a_fallback():
+    """A page with a real ld+json tag is read from it; JSON in other scripts is ignored."""
+    script = '<script>var x = {"@context":"https:\\/\\/schema.org","@type":"Product","name":"Wrong","offers":{"price":"1","priceCurrency":"GEL"}};</script>'
+    html = page(
+        '{"@type": "Product", "name": "Right", "offers": {"price": "5", "priceCurrency": "GEL"}}',
+        body=script,
+    )
+    assert extract_jsonld(html, "https://x.ge/p").name == "Right"

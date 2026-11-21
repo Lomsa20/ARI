@@ -28,8 +28,10 @@ Which stores the generic scraper handles, and how well. The table below is **gen
 | megatechnica.ge | **works** | sitemap | 564 | 100% | 2154 out of scope; 2 fetch errors | 2026-11-21 15:40 |
 | elshop.ge | **unreachable** | - | 2003 | - | DNS failure: HTTPSConnectionPool(host='elshop.ge', port=443): Max retries exceeded with url: /en/p/moduluri-kontaktori-ac230v-4no-32a-tengen-tgch1n-3240-73195 (Cau | 2026-11-21 14:20 |
 | chip.ge | **works** | sitemap | 1893 | 89% | 229 pages waiting for the LLM fallback; product URLs found by sampling URL patterns | 2026-11-21 15:29 |
-| comphouse.ge | **unreachable** | - | 1897 | - | DNS failure: HTTPSConnectionPool(host='comphouse.ge', port=443): Max retries exceeded with url: /product/vention-usb-habi/ (Caused by NameResolutionError("HTTPSCon | 2026-11-21 14:20 |
-| dac.ge | not checked yet | - | - | - |  | - |
+| comphouse.ge | **works** | sitemap | 4079 | 100% | 6 pages waiting for the LLM fallback; 3 out of scope | 2026-11-21 16:09 |
+| edisonstore.ge | **works** | sitemap | 40 | 100% | sitemap reading stopped at 2000 URLs (limit) | 2026-11-21 15:56 |
+| dac.ge | **works** | sitemap | 40 | 100% | sitemap reading stopped at 18216 URLs (limit) | 2026-11-21 16:24 |
+| electroholic.ge | **needs_fallback** | crawl | 0 | - | components and starter kits, but a JavaScript single-page app; the HTML has no products; no product URLs found: set sitemap or start_urls in config/stores.yaml. | 2026-11-21 15:54 |
 | extra.ge | works | - | - | - | marketplace with ~250k products in unfiltered sitemaps; category pages load products with JavaScript, so a tech-only crawl is not possible | - |
 | alta.ge | blocked | - | - | - | Cloudflare bot challenge on every page except robots.txt | - |
 | ultra.ge | blocked | - | - | - | Cloudflare bot challenge | - |
@@ -47,7 +49,7 @@ These come from the first survey, run with the scraper's first version, and will
 - **gstore.ge, luckystore.ge, breezy.ge, elshop.ge, chip.ge**: JSON-LD on product pages. breezy.ge's sitemap also lists filtered listing pages (`/vendor=apple/…`), which are skipped.
 - **megatechnica.ge**: mostly home appliances (`mixed: true` keeps only tech categories). Its JSON-LD names are empty; the name comes from `og:title`.
 - **itworks.ge, pclion.ge, veli.store**: prices in page text but no structured data, so they need the LLM fallback. itworks.ge product URLs are `/view/<category>/<id>`. pclion.ge's robots.txt lists sitemaps that return 404, but `/sitemap.xml` works. veli.store's sitemap URL serves the app's HTML page, so it is crawled.
-- **dac.ge** (electronic components): product name and specs appear only in `og:title`/`og:description`; price and stock are loaded by JavaScript from `/ajax/?catalogue`. With prices now optional in the catalog, the LLM fallback can still store name, model and specs (price unknown). A headless-browser mode would be needed for prices.
+- **dac.ge** (electronic components): the 2026-11-19 survey thought prices were loaded by JavaScript. In fact the full product data, including a schema.org Product, is embedded in the page's script; see "Electronic-component shops" below.
 - **extra.ge**: marketplace with about 250,000 products in unfiltered sitemaps, and category pages that load products with JavaScript. Not worth a full scrape; it has an electronic-components category (`/catalog/eleqtro-komponentebi/3068`).
 - **alta.ge, ultra.ge, mymarket.ge**: Cloudflare bot challenge. **eleqtroni.ge**: TLS certificate expired (2026-11-19).
 
@@ -55,7 +57,12 @@ These come from the first survey, run with the scraper's first version, and will
 
 Few Georgian component sellers have a real web store. Search on 2026-11-21 (ddgs `site:.ge` queries for arduino, ESP32, ტრანზისტორი, არდუინო, raspberry pi, BC547, plus English and Georgian web searches) found only edisonstore.ge and electroholic.ge beyond those already known. The other hits were dictionaries, blogs, the international resellers ubuy.ge and wildberries.ge, a Facebook-only "Electronic Components Store" in Tbilisi, and directory listings (yell.ge, city24.ge) of shops without a web store.
 
-- **dac.ge**: DAC Components, three Tbilisi branches, about 6,000 products. The main one (see the dac.ge note above).
+- **dac.ge**: DAC Components, three Tbilisi branches, about 6,000 products. **Works since 2026-11-21:**
+  - Tested with the current pipeline: robots.txt allows product pages, there's no bot challenge (Apache, no Cloudflare), and the sitemap lists all 6,072 products in ka/en/ru.
+  - English only: names are the most complete ("Capacitor SMD 4.7 PF 0805", where the Georgian page has a section word plus the raw code), and the specs have units.
+  - The schema.org Product (GEL price, stock) is embedded in a JavaScript variable instead of a ld+json tag. The extractor now reads such embedded objects.
+  - Its name is a bare code ("`C 4.7 .PF 0805"), so the `title_name` option takes the name from og:title.
+  - A 40-page sample gave 100% usable data with correct categories (SMD resistors, BC547, 1N4007, ICs). Full scrape started the same day.
 - **chip.ge**: accessories shop with a "parts and components" category; JSON-LD works.
 - **edisonstore.ge** (Store.Edison.Ge, Kazbegi Ave. 9; store.edison.ge redirects here): **the component shop the catalog was missing.** Tested 2026-11-21: 100% JSON-LD, 800+ product URLs in the sample read alone, with Arduino boards, transistors (2SA940, IRF540N, BC807), logic ICs, regulators, sensors, capacitors, relays and connectors, prices in GEL with stock. Added to config/stores.yaml and fully scraped. Its breadcrumbs are Georgian ("მთავარი > ტრანზისტორები > ველის > MOS N-FET"); keyword rules were added for its DC/DC converters, power-supply ICs, programmers, amplifier boards and optocouplers.
 - **electroholic.ge**: components, microcontrollers, sensors and starter kits (found by ddgs, 2026-11-21), but the site is a JavaScript single-page app. Every path, including robots.txt and sitemap.xml, returns the same app page, so the HTML holds no products and there is no sitemap. Recorded as `needs_fallback` and disabled; it would need a headless browser or the site's private API, which would be per-store code (a non-goal).

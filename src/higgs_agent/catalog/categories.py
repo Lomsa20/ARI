@@ -109,7 +109,8 @@ _RULES: list[tuple[str, str, str | None]] = [
         "power_module",
     ),
     # --- Tools ---
-    (r"solder|შედუღ|hot air station", "tools", "soldering"),
+    (r"solder|შედუღ|hot air station|\bflux\b|\brosin\b|კანიფოლ", "tools", "soldering"),
+    (r"heat ?shrink|თერმოსაჭიმ|თერმოკემბრიკ", "tools", None),
     (r"multimeter|მულტიმეტრ|\btester\b|ტესტერ", "tools", "multimeter"),
     (r"breadboard|მაკეტის დაფ|პურის დაფ", "tools", "breadboard"),
     (r"jumper|dupont|ჯამპერ", "tools", "jumper_wires"),
@@ -118,6 +119,9 @@ _RULES: list[tuple[str, str, str | None]] = [
     (r"raspberry|\brpi\b", "dev_boards", "raspberry_pi"),
     (r"\besp[-\s]?32|\besp[-\s]?8266|nodemcu|\bwemos\b", "dev_boards", "esp32"),
     (r"\bstm32|blue ?pill", "dev_boards", "stm32"),
+    # Arduino-compatible boards sold without the brand name ("AR001 UNO R3 CH340").
+    (r"\buno r[34]\b|\bnano v3|\bmega ?2560|\bpro mini\b|\bleonardo\b", "dev_boards", "arduino"),
+    (r"development board|dev board|ინტელექტუალური ბარათ", "dev_boards", None),
     (r"\bshields?\b|breakout|expansion board", "dev_boards", "shields_and_modules"),
     # USB-to-serial programmers (CP2102, CH340) are what flashes a board: dev-board kit.
     (r"programmer|პროგრამატორ|usb to ttl", "dev_boards", "shields_and_modules"),
@@ -138,6 +142,8 @@ _RULES: list[tuple[str, str, str | None]] = [
     (r"\brelays?\b|რელე", "electronic_components", "relay"),
     (r"connector|კონექტორ|terminal block|pin header", "electronic_components", "connector"),
     (r"optocoupler|optoisolator|ოპტრონ", "electronic_components", None),
+    # Project boxes for finished circuits ("Enclosure plastic Z40 75-100-175").
+    (r"\benclosure|project box", "electronic_components", None),
     # Buttons and switches are components, but the spec has no subcategory for them.
     (
         (
@@ -469,7 +475,8 @@ def map_category(
       1. the off-topic check on the whole breadcrumb ("Electrical > Lighting > ...") ->
          out_of_scope;
       2. the store's breadcrumb from the deepest level up (deepest is most specific:
-         "PC Hardware > CPU" -> "CPU");
+         "PC Hardware > CPU" -> "CPU"); a level without a subcategory ("Cables") takes
+         the name's subcategory when the name agrees on the category ("HDMI cable");
       3. the product name;
       4. the store's own URL codes (`url_categories` in config/stores.yaml, e.g. chip.ge's
          "/cab333" is a cable), given as url_rules {path regex: "category[/subcategory]"};
@@ -478,11 +485,16 @@ def map_category(
     """
     if breadcrumbs_out_of_scope(breadcrumbs):
         return OUT_OF_SCOPE_CATEGORY, None
+    name_hit = classify(name) if name else None
     for level in reversed(breadcrumbs):
         if hit := classify(level):
+            # A broad section ("Dev boards", "Cables") gives no subcategory; the name may
+            # refine it within the same category ("Arduino Uno" -> arduino).
+            if hit[1] is None and name_hit and name_hit[0] == hit[0]:
+                return name_hit
             return hit
-    if name and (hit := classify(name)):
-        return hit
+    if name_hit:
+        return name_hit
     if url and url_rules:
         path = unquote(urlsplit(url).path)
         for pattern, target in url_rules.items():

@@ -145,6 +145,13 @@ class StoreConfig(BaseModel):
     start_urls: list[str] = Field(
         default_factory=list, description="Category pages to crawl when there is no sitemap"
     )
+    title_name: str | None = Field(
+        None,
+        description=(
+            "Regex on the page's og:title whose first group is the product name, for "
+            "stores whose JSON-LD names are bare codes"
+        ),
+    )
     url_categories: dict[str, str] = Field(
         default_factory=dict,
         description=(

@@ -239,7 +239,7 @@ def _scrape_pages(
 
         # ----- Step 4: JSON-LD -----
         source = "jsonld"
-        draft = extract_jsonld(page.text, page.url)
+        draft = extract_jsonld(page.text, page.url, title_name=store.title_name)
         if draft:
             stats.jsonld += 1
         else:

@@ -59,6 +59,8 @@ def test_deepest_breadcrumb_wins():
         ("Vents exhaust fan 100 mm", ("out_of_scope", None)),
         ("Gembird SPG3-B-6C Surge Protector 5x1.8m", ("cables_and_adapters", "power_cable")),
         ("SFP 1.25G BiDi 60km 1310/1550", ("networking", "network_card")),
+        ("Rosin (Flux) 030 35G", ("tools", "soldering")),  # dac.ge
+        ("Transistor BC547 B", ("electronic_components", "transistor")),
         ("Push-button 464 B 250V 16A", ("electronic_components", None)),
     ],
 )
@@ -100,6 +102,19 @@ def test_unmatched_products_are_left_for_the_llm():
 def test_breadcrumb_rules_found_in_the_coverage_check(breadcrumbs, expected):
     """Store sections that the 2026-11-21 coverage check (docs/coverage.md) found misfiled."""
     assert map_category(breadcrumbs, name="X 123") == expected
+
+
+def test_name_refines_a_broad_breadcrumb():
+    """'Cables' says cable but not which; the name adds the subcategory if it agrees."""
+    assert map_category(["Shop", "Cables"], name="UGREEN HDMI 2.1 cable 2m") == (
+        "cables_and_adapters",
+        "hdmi",
+    )
+    # A name pointing elsewhere doesn't override the store's section.
+    assert map_category(["Shop", "Cables"], name="Kingston SSD 480GB") == (
+        "cables_and_adapters",
+        None,
+    )
 
 
 def test_store_url_codes_are_used_when_the_rules_find_nothing():

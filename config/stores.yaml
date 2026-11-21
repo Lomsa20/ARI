@@ -21,6 +21,8 @@
 #   exclude              regex: extra URL filter for out-of-scope sections of this store
 #   product_url_pattern  regex: only URLs matching it are product pages
 #   start_urls           category pages to crawl when the store has no sitemap
+#   title_name           regex on the page's og:title; its first group becomes the product name
+#                        (for stores whose JSON-LD names are bare codes, e.g. dac.ge)
 #   url_categories       for stores whose URLs encode the product type: URL path regex ->
 #                        "category" or "category/subcategory" (keys of TAXONOMY in
 #                        catalog/categories.py; a typo fails at load time). Used only when the
@@ -68,7 +70,13 @@ stores:
 
   # --- Electronic components ------------------------------------------------------------
   - domain: edisonstore.ge # Arduino, transistors, ICs, sensors; full JSON-LD (store.edison.ge redirects here)
-  - domain: dac.ge # names/specs are in meta tags; prices are loaded by JavaScript
+  - domain: dac.ge
+    # DAC Components: ~6,000 components (resistors, ICs, Arduino-compatible boards). Every
+    # product is in the sitemap in ka/en/ru; only English is scraped (lang: en, the default):
+    # its names are the most complete ("Capacitor SMD 4.7 PF 0805"). The schema.org data
+    # sits in a JavaScript variable (read since 2026-11-21) and its name is a bare code
+    # ("`C 4.7 .PF 0805"), so the name comes from og:title: "DAC Components – <name>".
+    title_name: '^DAC Components – (.+)$'
   - domain: electroholic.ge
     enabled: false
     status: needs_fallback
