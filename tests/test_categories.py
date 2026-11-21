@@ -65,6 +65,7 @@ def test_deepest_breadcrumb_wins():
         ("Crucial 16GB DDR5 5600 SODIMM", ("pc_components", "ram")),
         ("Lenovo Legion H600 Wireless Headset Black", ("peripherals", "headset")),
         ("Tomtoc Defender A42 Laptop Briefcase 16", ("computers", "laptop_accessory")),
+        ("OEM Microsoft Windows 11 Pro 64Bit", ("other", None)),
         ("Transistor BC547 B", ("electronic_components", "transistor")),
         ("Push-button 464 B 250V 16A", ("electronic_components", None)),
     ],

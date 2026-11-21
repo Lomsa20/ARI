@@ -254,7 +254,15 @@ _RULES: list[tuple[str, str, str | None]] = [
     ),
     # --- Computers before PC components: laptop names list their CPU, RAM and SSD.
     # Also before tablets: pcshop.ge files laptops under "Ultraslim and Tablet Notebooks".
-    # Laptop RAM first: "Notebook Memory" sections and SODIMM modules are RAM ---
+    # Software licences: in scope, but no category fits; explicit "other" keeps them out of
+    # the laptop rule ("OEM Windows 11 Pro" sits in pcshop.ge's notebook section).
+    (
+        r"\bwindows 1[01]\b|microsoft office|office 20\d\d|antivirus|kaspersky|\beset\b|"
+        r"license key|ლიცენზი",
+        "other",
+        None,
+    ),
+    # Laptop RAM: "Notebook Memory" sections and SODIMM modules are RAM.
     (r"(?:notebook|laptop) memory|\bso-?dimm\b", "pc_components", "ram"),
     # Not for peripherals and parts that carry a laptop series name ("Lenovo Legion H600
     # headset", "CPU fan for HP Probook"): the lookahead skips texts that mention them ---
