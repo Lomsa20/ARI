@@ -257,8 +257,10 @@ _RULES: list[tuple[str, str, str | None]] = [
     # Software licences: in scope, but no category fits; explicit "other" keeps them out of
     # the laptop rule ("OEM Windows 11 Pro" sits in pcshop.ge's notebook section).
     (
-        r"\bwindows 1[01]\b|microsoft office|office 20\d\d|antivirus|kaspersky|\beset\b|"
-        r"license key|ლიცენზი",
+        (
+            r"\bwindows 1[01]\b|microsoft office|office 20\d\d|antivirus|kaspersky|\beset\b|"
+            r"license key|ლიცენზი"
+        ),
         "other",
         None,
     ),
