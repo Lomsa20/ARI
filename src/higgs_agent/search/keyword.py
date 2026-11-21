@@ -3,18 +3,20 @@
 How a request like "RTX 4060 under 1200 GEL" is searched:
   1. parse_request(): split it into a budget (1200), keywords (rtx, 4060) and part
      numbers ("RTX4060", via catalog/normalize.query_part_numbers).
-  2. Exact part-number hits: products whose part_numbers_normalized contain one of the
-     codes. Embeddings (M2) can't tell 2N2222 from 2N2907, so exact matching decides these.
-  3. Full-text hits: products whose name, brand, part numbers or specs contain EVERY
-     keyword (FTS5 "AND" query, ranked by BM25). These plus the exact hits are the
-     "good matches".
-  4. If there are no good matches and the request has at least 3 keywords, products that
-     match all keywords but one are returned as "partial matches" (closest results).
+  2. build_concepts(): one "concept" per thing the product must match. A concept has
+     alternatives: stores write codes both ways, so the concept for "rtx 4060" is
+     ("rtx" AND "4060") OR "rtx4060", and the one for "rtx4060" is the same in reverse.
+     search/hybrid.py adds more alternatives (typo corrections, synonyms) and categories.
+  3. Exact part-number hits: products whose part_numbers_normalized contain one of the
+     codes. Embeddings can't tell 2N2222 from 2N2907, so exact matching decides these.
+  4. Full-text hits: products matching EVERY concept (FTS5 query, ranked by BM25). These
+     plus the exact hits are the "good matches".
+  5. If there are no good matches and the request has at least 3 concepts, products that
+     match all concepts but one are returned as "partial matches" (closest results).
      Shorter requests get no partial matches: for "Arduino Uno", a product matching only
      "uno" (a UGREEN Uno charger) would be noise, not a near miss.
 
-Used by `higgs find` (find.py). In milestone M2, search/hybrid.py adds vector search and
-fuses it with these results.
+search_catalog() runs steps 1-5 on their own; search/hybrid.py builds on the same pieces.
 Pipeline position: scrape -> catalog -> [search] -> agent.
 """
 
@@ -32,6 +34,7 @@ from higgs_agent.catalog.normalize import parse_price, query_part_numbers
 STOPWORDS = {
     "a", "an", "and", "or", "the", "for", "with", "of", "to", "in", "on", "my", "me", "i",
     "need", "want", "looking", "buy", "cheap", "cheapest", "best", "good", "some", "any",
+    "something", "anything", "thing", "things", "your", "our", "is", "it", "that", "this",
     "price", "prices", "gel", "lari", "please", "under", "below", "max", "up",
     "და", "ან", "მინდა", "მჭირდება", "იაფი", "კარგი", "ფასი", "ფასები", "ლარი", "ლარამდე",
 }  # fmt: skip
@@ -72,15 +75,54 @@ class ParsedRequest:
     keywords: list[str]  # lowercase words, stopwords and the budget phrase removed
     part_numbers: list[str]  # normalized codes, e.g. ["ESP32WROOM32"]
     max_price: float | None  # budget in GEL, if the request names one
+    wants_cheap: bool = False  # "cheap" / "cheapest" / "იაფი": rank good matches by price
+    # Keywords that describe the use, not the product: words after "for" ("SSD for a
+    # laptop", "sensor for arduino") and Georgian words ending in -თვის ("ლეპტოპისთვის",
+    # "for a laptop"). They are also in `keywords`; hybrid search uses them to rank, not
+    # to require (an SSD's name rarely says "laptop").
+    context: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Filters:
+    """Conditions every search result must meet (the web page's filter panel sets them)."""
+
+    max_price: float | None = None  # GEL; products with an unknown price are excluded
+    min_price: float | None = None  # GEL; likewise
+    categories: list[str] = field(default_factory=list)  # top-level keys; empty = all
+    stores: list[str] = field(default_factory=list)  # domains; empty = all
+    in_stock_only: bool = True  # hide products marked out of stock (unknown stock is shown)
+
+
+@dataclass
+class Concept:
+    """One thing a product must match, with interchangeable ways to match it.
+
+    alternatives: each is a list of FTS5 terms that must all match ("rtx"*, "4060"*).
+    category: "category" or "category/subcategory" that also counts as a match (from the
+              synonym table: a GPU named "GeForce RTX 5060" is a "graphics card").
+    label: the words of the request this concept came from (for messages and tests).
+    """
+
+    alternatives: list[list[str]]
+    category: str | None = None
+    label: str = ""
+
+    def fts(self) -> str:
+        """The concept as an FTS5 expression: (a AND b) OR (c)."""
+        return "(" + " OR ".join("(" + " AND ".join(alt) + ")" for alt in self.alternatives) + ")"
 
 
 @dataclass
 class SearchResult:
     """What search_catalog() found."""
 
-    good: list[Product] = field(default_factory=list)  # exact part numbers + all-keyword hits
-    partial: list[Product] = field(default_factory=list)  # all-but-one-keyword hits
+    good: list[Product] = field(default_factory=list)  # exact part numbers + all-concept hits
+    partial: list[Product] = field(default_factory=list)  # all-but-one-concept hits
     exact_part_numbers: int = 0  # how many of `good` are exact part-number matches
+
+
+_CHEAP_WORDS = {"cheap", "cheapest", "budget", "affordable", "იაფი", "იაფიანი", "ყველაზე იაფი"}
 
 
 def parse_request(text: str) -> ParsedRequest:
@@ -100,130 +142,258 @@ def parse_request(text: str) -> ParsedRequest:
     # Step 2: keywords = words (any script) minus stopwords. \w+ splits "ESP32-WROOM-32"
     # into esp32, wroom, 32, the same way the FTS5 tokenizer split the product names.
     # Single letters ("Gaming X") are dropped; single digits ("Raspberry Pi 5") are kept.
-    words = [
-        w
-        for w in re.findall(r"\w+", rest.lower())
-        if w not in STOPWORDS and (len(w) > 1 or w.isdigit())
-    ]
+    all_words = re.findall(r"\w+", rest.lower())
+    words = [w for w in all_words if w not in STOPWORDS and (len(w) > 1 or w.isdigit())]
     return ParsedRequest(
         text=text,
         search_text=" ".join(rest.split()),
         keywords=list(dict.fromkeys(words)),
+        context=_context_words(all_words),
         part_numbers=query_part_numbers(rest),
         max_price=max_price,
+        wants_cheap=bool(_CHEAP_WORDS & set(all_words)),
     )
 
 
-def _fts_term(word: str) -> str:
-    """One FTS5 search term: quoted (so words like AND/OR are literal) and prefix-matched.
+def _context_words(words: list[str]) -> list[str]:
+    """The keywords that describe the use (see ParsedRequest.context), in request order."""
+    after_for = words[words.index("for") + 1 :] if "for" in words else []
+    georgian_for = [w for w in words if w.endswith("თვის") and len(w) > 6]
+    context = [
+        w for w in after_for + georgian_for if w not in STOPWORDS and (len(w) > 1 or w.isdigit())
+    ]
+    return list(dict.fromkeys(context))
 
-    "lapto" matches "laptop" and "laptops"; Georgian words lose their ending first.
+
+def stem(word: str) -> str:
+    """A Georgian word without its grammatical ending ("ლეპტოპის" -> "ლეპტოპ").
+
+    Other scripts are returned unchanged. At least 3 letters always remain.
     """
     if _GEORGIAN.search(word):
         for ending in _KA_ENDINGS:
             if word.endswith(ending) and len(word) - len(ending) >= 3:
-                word = word[: -len(ending)]
-                break
-    word = word.replace('"', "")
-    return f'"{word}"*'
+                return word[: -len(ending)]
+    return word
 
 
-def _glued_variants(keywords: list[str], part_numbers: list[str]) -> list[list[str]]:
-    """Keyword lists where neighbouring words that form a part number are glued together.
+def fts_term(word: str) -> str:
+    """One FTS5 search term: quoted (so words like AND/OR are literal) and prefix-matched.
 
-    Stores write codes both ways: "RTX 4060" and "RTX4060" (one word in the index).
-    For keywords [msi, rtx, 4060] and the code RTX4060 this returns
-    [["msi"*, "rtx4060"*]]: the glued code replaces only the words it was built from,
-    so the other keywords ("msi") are still required.
+    "lapto" matches "laptop" and "laptops"; Georgian words lose their ending first.
     """
-    variants = []
-    for code in (c.lower() for c in part_numbers):
-        for start in range(len(keywords)):
-            joined = ""
-            for end in range(start, len(keywords)):
-                joined += keywords[end]
-                if joined == code and end > start:  # built from 2+ words
-                    rest = keywords[:start] + keywords[end + 1 :]
-                    variants.append([f'"{code}"*'] + [_fts_term(w) for w in rest])
-                if len(joined) >= len(code):
-                    break
-    return variants
+    return '"' + stem(word).replace('"', "") + '"*'
 
 
-def _filters(max_price: float | None) -> tuple[str, list[float]]:
-    """SQL conditions every result must meet: in scope, not out of stock, within the budget.
+# A short letter code followed by a number, written as one word: "rtx4060", "gtx1650",
+# "i5" is too short to split. Groups: letters, then digits plus an optional suffix ("ti").
+_GLUED_CODE = re.compile(r"^([a-z]{2,5})(\d{3,5}[a-z]{0,2})$")
 
-    Products with an unknown price are left out when there is a budget, because we can't
-    promise they fit it. Off-topic products (category out_of_scope) are never shown.
+
+def build_concepts(keywords: list[str]) -> list[Concept]:
+    """One concept per keyword, with both spellings of letter+number codes.
+
+    [msi, rtx, 4060] -> msi | ("rtx" AND "4060") OR "rtx4060"   (spaced -> also glued)
+    [rtx4060]        -> "rtx4060" OR ("rtx" AND "4060")          (glued -> also spaced)
+    The glued form replaces only the words it was built from, so "msi" is still required.
     """
-    sql = "p.category != 'out_of_scope' AND (p.in_stock IS NULL OR p.in_stock = 1)"
-    args: list[float] = []
-    if max_price is not None:
-        sql += " AND p.price_gel IS NOT NULL AND p.price_gel <= ?"
-        args.append(max_price)
-    return sql, args
+    concepts: list[Concept] = []
+    i = 0
+    while i < len(keywords):
+        word = keywords[i]
+        nxt = keywords[i + 1] if i + 1 < len(keywords) else ""
+        # Spaced code: short letters, then digits ("rtx" "4060", "gtx" "1650ti").
+        if word.isalpha() and len(word) <= 5 and _GLUED_CODE.match(word + nxt):
+            concepts.append(
+                Concept(
+                    [[fts_term(word), fts_term(nxt)], [fts_term(word + nxt)]],
+                    label=f"{word} {nxt}",
+                )
+            )
+            i += 2
+            continue
+        # Glued code: also try it spaced.
+        if match := _GLUED_CODE.match(word):
+            letters, digits = match.groups()
+            concepts.append(
+                Concept([[fts_term(word)], [fts_term(letters), fts_term(digits)]], label=word)
+            )
+        else:
+            concepts.append(Concept([[fts_term(word)]], label=word))
+        i += 1
+    return concepts
+
+
+# ===== SQL building blocks (shared with search/hybrid.py) =====
+def filter_sql(filters: Filters) -> tuple[str, list[object]]:
+    """SQL conditions (on table alias p) for the filters, plus their arguments.
+
+    Always: off-topic products (category out_of_scope) are never shown. Products with an
+    unknown price are left out when a price limit is set, because we can't promise they
+    fit it.
+    """
+    sql = ["p.category != 'out_of_scope'"]
+    args: list[object] = []
+    if filters.in_stock_only:
+        sql.append("(p.in_stock IS NULL OR p.in_stock = 1)")
+    if filters.max_price is not None:
+        sql.append("p.price_gel IS NOT NULL AND p.price_gel <= ?")
+        args.append(filters.max_price)
+    if filters.min_price is not None:
+        sql.append("p.price_gel IS NOT NULL AND p.price_gel >= ?")
+        args.append(filters.min_price)
+    if filters.categories:
+        sql.append(f"p.category IN ({','.join('?' * len(filters.categories))})")
+        args += filters.categories
+    if filters.stores:
+        sql.append(f"p.store IN ({','.join('?' * len(filters.stores))})")
+        args += filters.stores
+    return " AND ".join(sql), args
+
+
+def _category_sql(target: str) -> tuple[str, list[object]]:
+    """SQL condition for a "category" or "category/subcategory" target."""
+    category, _, subcategory = target.partition("/")
+    if subcategory:
+        return "p.category = ? AND p.subcategory = ?", [category, subcategory]
+    return "p.category = ?", [category]
+
+
+def fts_rows(
+    conn: sqlite3.Connection,
+    match: str,
+    filters: Filters,
+    limit: int,
+    extra: tuple[str, list[object]] = ("1", []),
+) -> list[sqlite3.Row]:
+    """Products matching an FTS5 query, best first. bm25() is negative: lower = better.
+
+    Column weights (name 10, brand 5, part numbers 5, specs 1): a keyword in the name
+    counts far more than one buried in the spec table. `extra` adds an SQL condition
+    (e.g. a category). Read-only.
+    """
+    where, args = filter_sql(filters)
+    return conn.execute(
+        f"""SELECT p.* FROM products_fts
+            JOIN products p ON p.rowid = products_fts.rowid
+            WHERE products_fts MATCH ? AND {where} AND {extra[0]}
+            ORDER BY bm25(products_fts, 10.0, 5.0, 5.0, 1.0) LIMIT ?""",
+        [match, *args, *extra[1], limit],
+    ).fetchall()
+
+
+def exact_part_number_matches(
+    conn: sqlite3.Connection, codes: list[str], filters: Filters, limit: int
+) -> list[Product]:
+    """Products whose normalized part numbers include one of `codes`, cheapest first.
+
+    json_each() unpacks the JSON list column into rows. Read-only.
+    """
+    if not codes:
+        return []
+    where, args = filter_sql(filters)
+    rows = conn.execute(
+        f"""SELECT p.* FROM products p
+            WHERE EXISTS (SELECT 1 FROM json_each(p.part_numbers_normalized)
+                          WHERE value IN ({",".join("?" * len(codes))}))
+              AND {where}
+            ORDER BY p.price_gel IS NULL, p.price_gel LIMIT ?""",
+        [*codes, *args, limit],
+    ).fetchall()
+    return [row_to_product(r) for r in rows]
+
+
+def concept_matches(
+    conn: sqlite3.Connection, concepts: list[Concept], filters: Filters, limit: int
+) -> list[Product]:
+    """Products matching every concept, best first.
+
+    A concept is matched by one of its FTS alternatives, or, if it has a category, by
+    being filed in that category. SQLite can't OR an FTS5 MATCH with an ordinary
+    condition, so each category concept gets its own query: "in the category AND matches
+    all the other concepts". Read-only.
+    """
+    if not concepts:
+        return []
+    found: dict[str, Product] = {}
+
+    def add(rows: list[sqlite3.Row]) -> None:
+        """Keep rows in order, skipping products already found."""
+        for row in rows:
+            found.setdefault(row["id"], row_to_product(row))
+
+    # Query 1: every concept through its words.
+    add(fts_rows(conn, " AND ".join(c.fts() for c in concepts), filters, limit))
+    # Query 2: per category concept, the category stands in for its words.
+    for i, concept in enumerate(concepts):
+        if concept.category is None:
+            continue
+        others = concepts[:i] + concepts[i + 1 :]
+        condition = _category_sql(concept.category)
+        if others:
+            add(fts_rows(conn, " AND ".join(c.fts() for c in others), filters, limit, condition))
+        else:
+            # Nothing else to rank by: the category's cheapest products first.
+            where, args = filter_sql(filters)
+            add(
+                conn.execute(
+                    f"""SELECT p.* FROM products p WHERE {where} AND {condition[0]}
+                        ORDER BY p.price_gel IS NULL, p.price_gel LIMIT ?""",
+                    [*args, *condition[1], limit],
+                ).fetchall()
+            )
+    return list(found.values())[:limit]
+
+
+def partial_matches(
+    conn: sqlite3.Connection, concepts: list[Concept], filters: Filters, limit: int
+) -> list[Product]:
+    """Products matching all concepts but one (only for 3+ concepts; see module docstring).
+
+    FTS5 query for concepts a, b, c: (b AND c) OR (a AND c) OR (a AND b). Read-only.
+    """
+    if len(concepts) < 3:
+        return []
+    all_but_one = [
+        "(" + " AND ".join(c.fts() for c in concepts[:i] + concepts[i + 1 :]) + ")"
+        for i in range(len(concepts))
+    ]
+    return [row_to_product(r) for r in fts_rows(conn, " OR ".join(all_but_one), filters, limit)]
+
+
+def any_matches(
+    conn: sqlite3.Connection, concepts: list[Concept], filters: Filters, limit: int
+) -> list[Product]:
+    """Products matching at least one concept; BM25 ranks those matching more words higher.
+
+    The loosest keyword search: a last resort before meaning-based matches. Read-only.
+    """
+    if not concepts:
+        return []
+    match = " OR ".join(c.fts() for c in concepts)
+    return [row_to_product(r) for r in fts_rows(conn, match, filters, limit)]
 
 
 def search_catalog(
     conn: sqlite3.Connection, request: str | ParsedRequest, *, limit: int = 10
 ) -> SearchResult:
-    """Search the catalog for a request (steps in the module docstring).
+    """Keyword-only search for a request (steps in the module docstring).
 
     Returns up to `limit` good matches: exact part-number hits first (cheapest first),
-    then all-keyword hits ranked by BM25 relevance. If there are no good matches,
-    `partial` holds up to `limit` all-but-one-keyword hits instead. Read-only.
+    then all-concept hits ranked by BM25 relevance. If there are no good matches,
+    `partial` holds up to `limit` all-but-one-concept hits instead. Read-only.
     """
     parsed = parse_request(request) if isinstance(request, str) else request
-    where, args = _filters(parsed.max_price)
+    filters = Filters(max_price=parsed.max_price)
     result = SearchResult()
-    seen: set[str] = set()
-
-    # Step 1: exact part numbers. json_each() unpacks the JSON list column into rows.
-    if parsed.part_numbers:
-        marks = ",".join("?" * len(parsed.part_numbers))
-        rows = conn.execute(
-            f"""SELECT p.* FROM products p
-                WHERE EXISTS (SELECT 1 FROM json_each(p.part_numbers_normalized)
-                              WHERE value IN ({marks}))
-                  AND {where}
-                ORDER BY p.price_gel IS NULL, p.price_gel LIMIT ?""",
-            [*parsed.part_numbers, *args, limit],
-        ).fetchall()
-        for row in rows:
-            seen.add(row["id"])
-            result.good.append(row_to_product(row))
-        result.exact_part_numbers = len(result.good)
-
-    if not parsed.keywords:
-        return result
-
-    def fts(match: str, size: int) -> list[sqlite3.Row]:
-        """Products matching an FTS5 query, best first. bm25() is negative: lower = better.
-
-        Column weights (name 10, brand 5, part numbers 5, specs 1): a keyword in the name
-        counts far more than one buried in the spec table.
-        """
-        return conn.execute(
-            f"""SELECT p.* FROM products_fts
-                JOIN products p ON p.rowid = products_fts.rowid
-                WHERE products_fts MATCH ? AND {where}
-                ORDER BY bm25(products_fts, 10.0, 5.0, 5.0, 1.0) LIMIT ?""",
-            [match, *args, size],
-        ).fetchall()
-
-    terms = [_fts_term(w) for w in parsed.keywords]
-    # Step 2: every keyword must match ("rtx"* AND "4060"*), or the same with a glued
-    # code (see _glued_variants): ("rtx"* AND "4060"*) OR ("rtx4060"*).
-    groups = [terms, *_glued_variants(parsed.keywords, parsed.part_numbers)]
-    for row in fts(" OR ".join("(" + " AND ".join(g) + ")" for g in groups), limit):
-        if row["id"] not in seen and len(result.good) < limit:
-            seen.add(row["id"])
-            result.good.append(row_to_product(row))
-    # Step 3: nothing good -> products missing just one keyword, as closest suggestions.
-    # FTS5 query for 3 terms a, b, c: (b AND c) OR (a AND c) OR (a AND b).
-    if not result.good and len(terms) >= 3:
-        all_but_one = [
-            "(" + " AND ".join(terms[:i] + terms[i + 1 :]) + ")" for i in range(len(terms))
-        ]
-        result.partial = [row_to_product(r) for r in fts(" OR ".join(all_but_one), limit)]
+    result.good = exact_part_number_matches(conn, parsed.part_numbers, filters, limit)
+    result.exact_part_numbers = len(result.good)
+    seen = {p.id for p in result.good}
+    concepts = build_concepts(parsed.keywords)
+    for product in concept_matches(conn, concepts, filters, limit):
+        if product.id not in seen and len(result.good) < limit:
+            seen.add(product.id)
+            result.good.append(product)
+    if not result.good:
+        result.partial = partial_matches(conn, concepts, filters, limit)
     return result

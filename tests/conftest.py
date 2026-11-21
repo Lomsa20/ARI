@@ -59,6 +59,15 @@ class FakeSession:
 
 
 @pytest.fixture(autouse=True)
+def no_vector_index(monkeypatch):
+    """Searches in tests never open data/chroma or call Ollama: no meaning-based list
+    unless a test passes its own fake index."""
+    from higgs_agent.search import hybrid
+
+    monkeypatch.setattr(hybrid, "_DEFAULT_INDEX", [None])
+
+
+@pytest.fixture(autouse=True)
 def no_sleep(monkeypatch):
     """Rate limits and retry backoff sleep for seconds; tests skip the waiting."""
     monkeypatch.setattr(http.time, "sleep", lambda _seconds: None)

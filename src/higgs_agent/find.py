@@ -1,11 +1,13 @@
 """`higgs find "<request>"`: the demo search command.
 
 Flow for one request:
-  1. Search the catalog (search/keyword.py): exact part numbers, then all-keyword matches.
+  1. Search the catalog (search/hybrid.py): exact part numbers, then products matching
+     every word (with typo corrections, synonyms and both spellings of model codes),
+     ranked together with substring and meaning-based matches.
   2. No good catalog match -> web search fallback (search/web.py), if enabled. When it
-     fails or finds nothing, the user sees "web search unavailable" and then, if any:
-     catalog matches above the budget ("Nothing under 1500 GEL; ... from 1,599 GEL"),
-     or the closest catalog matches.
+     fails or finds nothing, the user sees "web search unavailable" and then the catalog
+     search's relaxed answer: matches above the budget ("Nothing under 1500 GEL; ... from
+     1,599 GEL"), out-of-stock matches, or the closest products.
   3. Show the products as a table: name, price (GEL), store, in stock, URL, source.
   4. Optional (--ai): one call to a local model (qwen3:8b via Ollama, thinking off) writes
      a short recommendation that may use ONLY the products in the table.
@@ -20,14 +22,15 @@ from __future__ import annotations
 import re
 import sqlite3
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
+from typing import Literal
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from higgs_agent.catalog.models import Product
 from higgs_agent.config import FIND_LIMIT, LOCAL_LLM_MODEL, OLLAMA_URL, WEB_SEARCH_ENABLED
-from higgs_agent.search.keyword import parse_request, search_catalog
+from higgs_agent.search.hybrid import VectorSearch, hybrid_search
 from higgs_agent.search.web import WebSearchUnavailable, search_web
 
 WEB_UNAVAILABLE = "web search unavailable"
@@ -49,26 +52,22 @@ def find(
     web: bool = WEB_SEARCH_ENABLED,
     limit: int = FIND_LIMIT,
     web_search: Callable[..., list[Product]] = search_web,
+    vectors: VectorSearch | None | Literal["auto"] = "auto",
 ) -> FindResult:
     """Catalog first, web second (steps 1-2 of the module docstring).
 
-    `web_search` is replaceable so tests never touch the network.
-    Side effects: web requests, only when the catalog has no good match and `web` is on.
+    `web_search` and `vectors` are replaceable so tests never touch the network.
+    Side effects: web requests, only when the catalog has no good match and `web` is on;
+    one embedding call to the local Ollama when the vector index exists.
     """
     # Step 1: the catalog.
-    parsed = parse_request(request)
-    found = search_catalog(conn, parsed, limit=limit)
+    found = hybrid_search(conn, request, limit=limit, vectors=vectors)
     if found.good:
-        exact = (
-            f", {found.exact_part_numbers} exact part-number match(es)"
-            if found.exact_part_numbers
-            else ""
-        )
-        return FindResult(found.good, f"Catalog: {len(found.good)} good match(es){exact}")
+        return FindResult(found.products, found.note)
 
-    # Step 2: the web (steps 3-4 below are the fallbacks when it gives nothing). The web query
-    # leaves out the budget phrase ("under 1500 GEL" only confuses search engines); the
-    # budget is applied to the web products afterwards instead.
+    # Step 2: the web. The web query leaves out the budget phrase ("under 1500 GEL" only
+    # confuses search engines); the budget is applied to the web products afterwards.
+    parsed = found.parsed
     web_status = ""
     if web:
         try:
@@ -88,29 +87,8 @@ def find(
             )
         except WebSearchUnavailable as e:
             web_status = f"{WEB_UNAVAILABLE} ({e})"
-    # Step 3: with a budget, say whether matches exist above it ("too expensive" is a
-    # different answer from "not sold here"), and show the cheapest of them.
-    if parsed.max_price is not None:
-        unbudgeted = replace(parsed, max_price=None)
-        # Fetch many matches (500) before sorting by price: the 10 most relevant are not
-        # necessarily the 10 cheapest, and the heading promises the cheapest price.
-        over = search_catalog(conn, unbudgeted, limit=500).good
-        if over:
-            over.sort(key=lambda p: p.price_gel if p.price_gel is not None else float("inf"))
-            return FindResult(
-                over[:limit],
-                f"Nothing under {parsed.max_price:g} GEL; the cheapest catalog matches cost "
-                f"from {over[0].price_gel:,.2f} GEL",
-                web_status,
-            )
-    # Step 4: the closest catalog matches (all keywords but one).
-    if found.partial:
-        return FindResult(
-            found.partial,
-            "No good match; closest catalog products (not every word matched)",
-            web_status,
-        )
-    return FindResult([], "Nothing found in the catalog", web_status)
+    # Step 3: the catalog's relaxed answer (over budget, out of stock, closest, or none).
+    return FindResult(found.products, found.note, web_status)
 
 
 # ===== Output =====

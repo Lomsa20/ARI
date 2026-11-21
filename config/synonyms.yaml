@@ -1,0 +1,95 @@
+# Georgian <-> English search synonyms, read by search/synonyms.py.
+#
+# To extend: add a term to a group, or a new group. No code changes are needed.
+#
+# Each group:
+#   terms     words or phrases that mean the same thing. A request containing any one of
+#             them is also searched with all the others. Matching ignores case, Georgian
+#             word endings ("ვიდეო ბარათს" matches "ვიდეო ბარათი") and an English plural -s.
+#   category  optional "category" or "category/subcategory" (keys of TAXONOMY in
+#             catalog/categories.py). Products filed there match the group even when
+#             their name contains none of the terms: GPU names say "GeForce RTX 5060",
+#             never "graphics card".
+
+groups:
+  # --- From the brief (next phase, part B) ---
+  - terms: ["ვიდეო ბარათი", "ვიდეობარათი", "ვიდეოკარტა", "GPU", "graphics card", "video card"]
+    category: pc_components/gpu
+  - terms: ["პროცესორი", "CPU", "processor"]
+    category: pc_components/cpu
+  - terms: ["კაბელი", "cable"]
+    category: cables_and_adapters
+  - terms: ["ტრანზისტორი", "transistor"]
+    category: electronic_components/transistor
+  - terms: ["არდუინო", "Arduino"]
+    category: dev_boards/arduino
+
+  # --- PC parts ---
+  - terms: ["დედაპლატა", "დედა დაფა", "motherboard", "mainboard"]
+    category: pc_components/motherboard
+  - terms: ["ოპერატიული მეხსიერება", "ოპერატიული", "RAM"]
+    category: pc_components/ram
+  - terms: ["მყარი დისკი", "hard drive", "hard disk", "storage", "SSD", "HDD"]
+    category: pc_components/storage
+  - terms: ["კვების ბლოკი", "power supply", "PSU"]
+    category: pc_components/psu
+  - terms: ["ქეისი", "PC case", "computer case"]
+    category: pc_components/case
+  - terms: ["ქულერი", "გაგრილება", "cooler", "CPU cooler"]
+    category: pc_components/cooling
+
+  # --- Computers and peripherals ---
+  - terms: ["ლეპტოპი", "ნოუთბუქი", "laptop", "notebook"]
+    category: computers/laptop
+  - terms: ["მონიტორი", "monitor"]
+    category: peripherals/monitor
+  - terms: ["კლავიატურა", "keyboard"]
+    category: peripherals/keyboard
+  - terms: ["მაუსი", "თაგვი", "mouse"]
+    category: peripherals/mouse
+  - terms: ["ყურსასმენი", "headphones", "headset", "earphones"]
+    category: peripherals/headset
+  - terms: ["ვებკამერა", "webcam"]
+    category: peripherals/webcam
+
+  # --- Networking, power ---
+  - terms: ["როუტერი", "როუტერები", "router"]
+    category: networking/router
+  - terms: ["დამტენი", "charger"]
+    category: power/charger
+  - terms: ["ბატარეა", "აკუმულატორი", "battery"]
+    category: power/battery
+
+  # --- Components and tools ---
+  - terms: ["რეზისტორი", "resistor"]
+    category: electronic_components/resistor
+  - terms: ["კონდენსატორი", "capacitor"]
+    category: electronic_components/capacitor
+  - terms: ["დიოდი", "diode"]
+    category: electronic_components/diode
+  - terms: ["სენსორი", "სენსორები", "sensor", "датчик"]
+    category: electronic_components/sensor
+  - terms: ["რელე", "relay"]
+    category: electronic_components/relay
+  - terms: ["მიკროსქემა", "microchip", "IC chip"]
+    category: electronic_components/ic
+  - terms: ["რასპბერი", "Raspberry Pi"]
+    category: dev_boards/raspberry_pi
+  - terms: ["სარჩილავი", "soldering iron"]
+    category: tools/soldering
+  - terms: ["მულტიმეტრი", "multimeter"]
+    category: tools/multimeter
+
+  # --- Phones, printers, audio ---
+  - terms: ["ტელეფონი", "სმარტფონი", "smartphone", "phone"]
+    category: phones_and_accessories/smartphone
+  - terms: ["პლანშეტი", "tablet"]
+    category: phones_and_accessories/tablet
+  - terms: ["პრინტერი", "printer"]
+    category: printers_and_ink/printer
+  - terms: ["კარტრიჯი", "cartridge", "toner"]
+    category: printers_and_ink/ink_and_toner
+  - terms: ["დინამიკი", "speaker", "speakers"]
+    category: audio_and_video/speaker
+  - terms: ["მიკროფონი", "microphone", "mic"]
+    category: audio_and_video/microphone

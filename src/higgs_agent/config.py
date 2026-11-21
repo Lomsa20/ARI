@@ -38,6 +38,8 @@ LOG_DIR = DATA_DIR / "logs"
 STORES_FILE = ROOT / "config" / "stores.yaml"
 STORES_REPORT = ROOT / "docs" / "stores.md"  # status table written by scrapers/pipeline.py
 COVERAGE_REPORT = ROOT / "docs" / "coverage.md"  # written by catalog/coverage.py
+SYNONYMS_FILE = ROOT / "config" / "synonyms.yaml"  # Georgian <-> English search synonyms
+CHROMA_DIR = DATA_DIR / "chroma"  # vector index (search/vectors.py), built by `higgs index`
 
 # ===== LLM =====
 # One-line switch: ("anthropic", "claude-sonnet-5-5") if recommendations need a stronger
@@ -69,6 +71,12 @@ WEB_SEARCH_ENABLED = True
 WEB_SEARCH_TIMEOUT_S = 20  # total seconds we wait for the search engines
 WEB_SEARCH_PAGES = 3  # Georgian store pages fetched from the top search results
 # Local model for `higgs find --ai` (runs in Ollama; `ollama pull qwen3:8b` once).
+# ===== Search (search/hybrid.py) =====
+EMBED_MODEL = "nomic-embed-text"  # Ollama embedding model; ~20 products/s on a laptop CPU
+SEMANTIC_SEARCH_ENABLED = True  # False = keyword search only (no Ollama needed)
+RRF_K = 60  # reciprocal rank fusion constant (the usual value from the RRF paper)
+TYPO_MIN_SCORE = 80  # rapidfuzz ratio (0-100) a correction must reach: "arduno"/"arduino" = 92
+
 LOCAL_LLM_MODEL = "qwen3:8b"
 OLLAMA_URL = os.getenv("OLLAMA_HOST", "http://localhost:11434")
 

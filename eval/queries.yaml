@@ -1,5 +1,125 @@
-# Realistic user requests + what a good answer should contain. Fill in during week 3.
-- query: "budget 1TB NVMe SSD for a laptop under 150 GEL"
-  expect_category: storage
-- query: "10x BC547 transistors and a breadboard"
-  expect_category: components
+# Search evaluation queries, run by `higgs eval` (src/higgs_agent/evaluate.py).
+#
+# Each entry:
+#   query            what a user types (Georgian or English, typos included on purpose)
+#   type             misspelled / code / vague / georgian / budget / exact: the report
+#                    shows the hit rate per type
+#   expect_category  "category" or "category/subcategory" a good result is filed in
+#   expect_name      optional regex a good result's name must match (case-insensitive)
+#   top_k            how many results to check (default 5)
+# A query is a hit when a product in the top_k meets every expectation.
+
+# --- Misspelled ---
+- query: "arduno uno"
+  type: misspelled
+  expect_category: dev_boards/arduino
+  expect_name: "uno"
+- query: "transistr"
+  type: misspelled
+  expect_category: electronic_components/transistor
+- query: "procesor ryzen 5"
+  type: misspelled
+  expect_category: pc_components/cpu
+  expect_name: "ryzen 5"
+- query: "monitr 27 inch"
+  type: misspelled
+  expect_category: peripherals/monitor
+- query: "kingstn ssd"
+  type: misspelled
+  expect_category: pc_components/storage
+  expect_name: "kingston"
+- query: "hdmi cabel"
+  type: misspelled
+  expect_category: cables_and_adapters
+  expect_name: "hdmi"
+- query: "wirless mouse logitec"
+  type: misspelled
+  expect_category: peripherals/mouse
+  expect_name: "logitech"
+- query: "კლავიატრა"
+  type: misspelled
+  expect_category: peripherals/keyboard
+
+# --- Model codes written differently ---
+- query: "rtx4060"
+  type: code
+  expect_name: "rtx ?4060"
+- query: "RTX 5060"
+  type: code
+  expect_category: pc_components/gpu
+  expect_name: "rtx ?5060"
+- query: "rtx5070ti"
+  type: code
+  expect_name: "rtx ?5070 ?ti"
+- query: "esp-32"
+  type: code
+  expect_name: "esp-?32"
+- query: "i5 14400f"
+  type: code
+  expect_category: pc_components/cpu
+  expect_name: "14400"
+
+# --- Vague ---
+- query: "cheap graphics card for gaming"
+  type: vague
+  expect_category: pc_components/gpu
+- query: "something to charge my phone"
+  type: vague
+  expect_category: power/charger
+- query: "wireless mouse for office"
+  type: vague
+  expect_category: peripherals/mouse
+- query: "laptop for programming"
+  type: vague
+  expect_category: computers/laptop
+- query: "temperature sensor for arduino"
+  type: vague
+  expect_category: electronic_components/sensor
+- query: "speakers for my computer"
+  type: vague
+  expect_category: audio_and_video/speaker
+- query: "fast storage for a gaming pc"
+  type: vague
+  expect_category: pc_components/storage
+
+# --- Georgian ---
+- query: "ვიდეო ბარათი"
+  type: georgian
+  expect_category: pc_components/gpu
+- query: "პროცესორი"
+  type: georgian
+  expect_category: pc_components/cpu
+- query: "ტრანზისტორი"
+  type: georgian
+  expect_category: electronic_components/transistor
+- query: "არდუინო"
+  type: georgian
+  expect_category: dev_boards/arduino
+- query: "hdmi კაბელი"
+  type: georgian
+  expect_category: cables_and_adapters
+- query: "უსადენო ყურსასმენი"
+  type: georgian
+  expect_category: peripherals/headset
+
+# --- With a budget (no product above it may be shown as a match) ---
+- query: "RTX 5060 under 2000 GEL"
+  type: budget
+  expect_category: pc_components/gpu
+- query: "27 inch monitor under 600 GEL"
+  type: budget
+  expect_category: peripherals/monitor
+- query: "wifi router 150 ლარამდე"
+  type: budget
+  expect_category: networking/router
+- query: "budget 1TB NVMe SSD for a laptop under 300 GEL"
+  type: budget
+  expect_category: pc_components/storage
+
+# --- Exact part numbers ---
+- query: "KF568C34BWEAK2-32"
+  type: exact
+  expect_name: "kingston"
+- query: "DHT11"
+  type: exact
+  expect_name: "dht11"

@@ -17,6 +17,9 @@ dependencies = [
     "protego>=0.3",              # robots.txt with wildcards; the stdlib parser misreads "Disallow: /*?"
     # Web search fallback for `higgs find` (free, no API key)
     "ddgs>=9.16",
+    # Search (search/hybrid.py)
+    "rapidfuzz>=3.9",            # typo tolerance: closest catalog word ("arduno" -> "arduino")
+    "chromadb>=1.0",             # vector index for meaning-based search (data/chroma)
     # Data and config
     "pydantic>=2.6",
     "python-dotenv>=1.0",

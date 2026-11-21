@@ -4,6 +4,8 @@ Tables:
   products      one row per product URL (the normalized schema in catalog/models.py)
   products_fts  FTS5 keyword index over name, brand, part numbers and specs; its rowid is
                 the products rowid, and upsert() keeps the two in sync
+  products_trigram  FTS5 trigram index over names: finds any 3+ character substring
+                ("4060" inside "RTX4060Ti"), which word-based FTS can't; same rowids
   llm_cache     LLM extraction/classification results, so unchanged pages cost nothing
   store_status  last pipeline result per store (works / needs_fallback / blocked /
                 unreachable); docs/stores.md is generated from it
@@ -53,6 +55,12 @@ CREATE INDEX IF NOT EXISTS idx_products_group ON products(group_key);
 CREATE VIRTUAL TABLE IF NOT EXISTS products_fts USING fts5(
     name, brand, part_numbers_normalized, specs,
     tokenize = 'unicode61 remove_diacritics 2'
+);
+
+-- The trigram tokenizer indexes every 3-character slice of the name, so a MATCH finds
+-- substrings anywhere in a word, not just whole words or word prefixes.
+CREATE VIRTUAL TABLE IF NOT EXISTS products_trigram USING fts5(
+    name, tokenize = 'trigram'
 );
 
 CREATE TABLE IF NOT EXISTS llm_cache (
@@ -159,8 +167,24 @@ def upsert(conn: sqlite3.Connection, products: list[Product]) -> int:
                 "; ".join(f"{k}: {v}" for k, v in p.specs.items()),
             ),
         )
+        # 3) The trigram index (names only), same delete-and-insert as above.
+        conn.execute("DELETE FROM products_trigram WHERE rowid = ?", (rowid,))
+        conn.execute("INSERT INTO products_trigram (rowid, name) VALUES (?, ?)", (rowid, p.name))
     conn.commit()
     return len(products)
+
+
+def ensure_trigram_index(conn: sqlite3.Connection) -> int:
+    """Add products missing from products_trigram (rows written before it existed).
+
+    Returns how many were added. Side effects: writes products_trigram and commits.
+    """
+    cursor = conn.execute(
+        "INSERT INTO products_trigram (rowid, name) SELECT rowid, name FROM products "
+        "WHERE rowid NOT IN (SELECT rowid FROM products_trigram)"
+    )
+    conn.commit()
+    return cursor.rowcount
 
 
 def row_to_product(row: sqlite3.Row) -> Product:

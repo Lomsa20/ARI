@@ -6,6 +6,8 @@ Commands so far (more arrive with later milestones):
   coverage    write docs/coverage.md (products per category per store)
   reclassify  re-run the category rules over the stored catalog
   classify    let an LLM (local qwen3:8b by default) categorize what is left in "other"
+  index       build/refresh the trigram and vector (Chroma) search indexes
+  eval        run eval/queries.yaml through the search and report the hit rate
   find        search the catalog for a request, fall back to the web, show a table (demo)
   fixture     save a product page as a regression-test fixture (development helper)
 
@@ -173,6 +175,45 @@ def _print_moves(moves: Counter[tuple[str, str]]) -> None:
     """Print 'old -> new: count' lines, biggest move first."""
     for (old, new), count in moves.most_common():
         typer.echo(f"  {old:24} -> {new:24} {count}")
+
+
+@app.command()
+def index(verbose: bool = False) -> None:
+    """Build or refresh the search indexes: trigram (names) and vectors (data/chroma).
+
+    The first run embeds every product (~15-20 minutes on a laptop CPU); later runs only
+    embed new or changed products. Needs Ollama with nomic-embed-text.
+    """
+    _setup_logging(verbose)
+    conn = db.connect()
+    typer.echo(f"trigram index: {db.ensure_trigram_index(conn)} products added")
+    from higgs_agent.search.vectors import VectorIndex  # chromadb is slow to import
+
+    def progress(done: int, total: int) -> None:
+        """A line every ~10 batches: the first run takes a while."""
+        if done == total or done % 640 == 0:
+            typer.echo(f"embedded {done}/{total}")
+
+    stats = VectorIndex().refresh(conn, progress=progress)
+    typer.echo(
+        f"vector index: {stats.embedded} embedded, {stats.removed} removed, "
+        f"{stats.unchanged} unchanged"
+    )
+
+
+@app.command(name="eval")
+def eval_command(
+    semantic: Annotated[
+        bool, typer.Option("--semantic/--no-semantic", help="Use the vector index")
+    ] = True,
+) -> None:
+    """Run eval/queries.yaml through the search; print and save eval/results.md."""
+    from higgs_agent.evaluate import RESULTS_FILE, report, run_eval
+
+    text = report(run_eval(db.connect(), vectors="auto" if semantic else None))
+    RESULTS_FILE.write_text("# Search evaluation\n\n" + text + "\n", encoding="utf-8")
+    typer.echo(text)
+    typer.echo(f"\nsaved to {RESULTS_FILE.relative_to(ROOT)}")
 
 
 @app.command()
