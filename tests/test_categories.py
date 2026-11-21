@@ -87,6 +87,14 @@ def test_unmatched_products_are_left_for_the_llm():
         # elshop.ge's lighting: off-topic, even though "LED strips" alone would be a diode.
         (["Electrical", "Lighting", "LED strips"], ("out_of_scope", None)),
         (["Electrical", "Switches and sockets", "Wall switches"], ("out_of_scope", None)),
+        # edisonstore.ge, the component shop: ICs "for power supplies" are ICs, not PSUs.
+        (["მთავარი", "მიკროსქემები", "კვების ბლოკების"], ("electronic_components", "ic")),
+        (["მთავარი", "მოდულები და სენსორები", "DC/DC კონვერტორები"], ("power", "power_module")),
+        (
+            ["მთავარი", "ტრანზისტორები", "ველის", "MOS N-FET"],
+            ("electronic_components", "transistor"),
+        ),
+        (["მთავარი", "ოპტო ელექტრონიკა", "ოპტრონები"], ("electronic_components", None)),
     ],
 )
 def test_breadcrumb_rules_found_in_the_coverage_check(breadcrumbs, expected):

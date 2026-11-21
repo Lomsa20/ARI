@@ -67,7 +67,12 @@ stores:
   - domain: comphouse.ge # PC parts (WooCommerce); found by the web-search test on 2026-11-21
 
   # --- Electronic components ------------------------------------------------------------
+  - domain: edisonstore.ge # Arduino, transistors, ICs, sensors; full JSON-LD (store.edison.ge redirects here)
   - domain: dac.ge # names/specs are in meta tags; prices are loaded by JavaScript
+  - domain: electroholic.ge
+    enabled: false
+    status: needs_fallback
+    notes: components and starter kits, but a JavaScript single-page app; the HTML has no products
 
   # --- Not scraped ------------------------------------------------------------------------
   - domain: extra.ge

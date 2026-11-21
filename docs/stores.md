@@ -53,11 +53,12 @@ These come from the first survey, run with the scraper's first version, and will
 
 ## Electronic-component shops
 
-Few Georgian component sellers have a real web store:
+Few Georgian component sellers have a real web store. Search on 2026-11-21 (ddgs `site:.ge` queries for arduino, ESP32, ტრანზისტორი, არდუინო, raspberry pi, BC547, plus English and Georgian web searches) found only edisonstore.ge and electroholic.ge beyond those already known. The other hits were dictionaries, blogs, the international resellers ubuy.ge and wildberries.ge, a Facebook-only "Electronic Components Store" in Tbilisi, and directory listings (yell.ge, city24.ge) of shops without a web store.
 
 - **dac.ge**: DAC Components, three Tbilisi branches, about 6,000 products. The main one (see the dac.ge note above).
 - **chip.ge**: accessories shop with a "parts and components" category; JSON-LD works.
-- **edisonstore.ge**: maker/components shop found by web search on 2026-11-21 (ESP32 dev kits); not scraped yet, see the candidates table below.
+- **edisonstore.ge** (Store.Edison.Ge, Kazbegi Ave. 9; store.edison.ge redirects here): **the component shop the catalog was missing.** Tested 2026-11-21: 100% JSON-LD, 800+ product URLs in the sample read alone, with Arduino boards, transistors (2SA940, IRF540N, BC807), logic ICs, regulators, sensors, capacitors, relays and connectors, prices in GEL with stock. Added to config/stores.yaml and fully scraped. Its breadcrumbs are Georgian ("მთავარი > ტრანზისტორები > ველის > MOS N-FET"); keyword rules were added for its DC/DC converters, power-supply ICs, programmers, amplifier boards and optocouplers.
+- **electroholic.ge**: components, microcontrollers, sensors and starter kits (found by ddgs, 2026-11-21), but the site is a JavaScript single-page app. Every path, including robots.txt and sitemap.xml, returns the same app page, so the HTML holds no products and there is no sitemap. Recorded as `needs_fallback` and disabled; it would need a headless browser or the site's private API, which would be per-store code (a non-goal).
 - **extra.ge**: marketplace sellers in its electronic-components category (disabled, see above).
 
 Checked and rejected:
@@ -83,7 +84,9 @@ New Georgian store domains seen in web-search results (ddgs with `site:.ge`). Th
 | Domain | Found by | Notes |
 |---|---|---|
 | comphouse.ge | "RTX 4060 ფასი" (2026-11-21) | PC parts, WooCommerce with JSON-LD; **added** to config/stores.yaml |
-| edisonstore.ge | "ESP32 development board" (2026-11-21) | **electronics/maker shop** (ESP32 dev kits); JSON-LD worked in `higgs find`; strong candidate for the component-shop goal |
+| edisonstore.ge | "ESP32 development board" (2026-11-21) | electronics/maker shop; **added** to config/stores.yaml (works, 100% JSON-LD) |
+| electroholic.ge | "ESP32 site:.ge" (2026-11-21) | component shop, JavaScript-only site; recorded as disabled `needs_fallback` |
+| ubuy.ge | "raspberry pi site:.ge" (2026-11-21) | Georgian storefront of an international reseller (ships from abroad, millions of listings); not a local store, not added |
 | adashop.ge | "RTX 4060 site:.ge" (2026-11-21) | the result page had no product JSON-LD (may be a category page); check product pages |
 | gamers.ge | "RTX 4060 site:.ge" (2026-11-21) | gaming hardware; not checked yet |
 | wildberries.ge | "RTX 4060 site:.ge" (2026-11-21) | Georgian site of a large marketplace; probably `mixed: true`; not checked yet |

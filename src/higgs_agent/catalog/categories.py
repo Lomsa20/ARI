@@ -102,7 +102,7 @@ _RULES: list[tuple[str, str, str | None]] = [
     (r"power station|portable power|\binverter\b|ინვერტორ", "power", "power_module"),
     (
         (
-            r"power module|\bbuck\b|boost converter|step[- ]?(?:down|up)|dc-dc|ac-dc|led driver|"
+            r"power module|\bbuck\b|boost converter|step[- ]?(?:down|up)|dc[-/]dc|ac[-/]dc|led driver|"
             r"led power supply|switching power supply|კვების მოდულ"
         ),
         "power",
@@ -119,6 +119,8 @@ _RULES: list[tuple[str, str, str | None]] = [
     (r"\besp[-\s]?32|\besp[-\s]?8266|nodemcu|\bwemos\b", "dev_boards", "esp32"),
     (r"\bstm32|blue ?pill", "dev_boards", "stm32"),
     (r"\bshields?\b|breakout|expansion board", "dev_boards", "shields_and_modules"),
+    # USB-to-serial programmers (CP2102, CH340) are what flashes a board: dev-board kit.
+    (r"programmer|პროგრამატორ|usb to ttl", "dev_boards", "shields_and_modules"),
     # --- Electronic components ---
     (r"sensor|სენსორ|датчик", "electronic_components", "sensor"),
     (r"transistor|ტრანზისტ|\bmosfet\b|\bigbt\b", "electronic_components", "transistor"),
@@ -135,6 +137,7 @@ _RULES: list[tuple[str, str, str | None]] = [
     ),
     (r"\brelays?\b|რელე", "electronic_components", "relay"),
     (r"connector|კონექტორ|terminal block|pin header", "electronic_components", "connector"),
+    (r"optocoupler|optoisolator|ოპტრონ", "electronic_components", None),
     # Buttons and switches are components, but the spec has no subcategory for them.
     (
         (
@@ -374,6 +377,8 @@ _RULES: list[tuple[str, str, str | None]] = [
         "pc_components",
         "storage",
     ),
+    # --- Audio amplifier boards before cables and adapters ---
+    (r"amplifier|გამაძლიერებ", "audio_and_video", None),
     # --- Cables and adapters ---
     (r"\bhdmi\b", "cables_and_adapters", "hdmi"),
     (r"displayport|mini ?dp\b", "cables_and_adapters", "displayport"),
@@ -418,7 +423,9 @@ _RULES: list[tuple[str, str, str | None]] = [
     (r"motherboard|mainboard|დედა ?დაფ|დედაპლატ", "pc_components", "motherboard"),
     (r"\bram\b|memory module|ოპერატიული|\bddr\d\b|\b(?:so-?)?dimm\b", "pc_components", "ram"),
     (r"\bssd\b|\bhdd\b|hard (?:disk|drive)|nvme|\bm\.2\b|მყარი დისკ", "pc_components", "storage"),
-    (r"power suppl(?:y|ies)|კვების ბლოკ|\bpsu\b", "pc_components", "psu"),
+    # (?!ების): edisonstore.ge's "Microchips > კვების ბლოკების" means "(ICs) for power
+    # supplies", not power supplies, so the plural-genitive form is left to the IC rule.
+    (r"power suppl(?:y|ies)|კვების ბლოკ(?!ების)|\bpsu\b", "pc_components", "psu"),
     (
         (
             r"pc case|computer case|tower case|\bmidi tower|\bmid tower|full tower|chassis|"
