@@ -3,6 +3,7 @@
 Commands so far (more arrive with later milestones):
   scrape   run the scraping pipeline for all enabled stores, or the ones given with --store
   stores   print the per-store status table (same table as docs/stores.md)
+  find     search the catalog for a request, fall back to the web, show a table (demo)
   fixture  save a product page as a regression-test fixture (development helper)
 
 Built with typer: each function below is a command, and its parameters become options.
@@ -19,13 +20,17 @@ import typer
 
 from higgs_agent.catalog import db
 from higgs_agent.config import (
+    FIND_LIMIT,
     LLM_PAGES_PER_STORE,
     LOG_DIR,
     RAW_DIR,
     ROOT,
+    WEB_SEARCH_ENABLED,
     make_chat_model,
     select_stores,
 )
+from higgs_agent.find import ai_recommendation, format_table
+from higgs_agent.find import find as find_products
 from higgs_agent.scrapers.http import PoliteClient, host_of
 from higgs_agent.scrapers.jsonld import extract_jsonld
 from higgs_agent.scrapers.pipeline import run_stores, status_table
@@ -36,18 +41,26 @@ app = typer.Typer(
 FIXTURES_DIR = ROOT / "tests" / "fixtures"
 
 
-def _setup_logging(verbose: bool) -> None:
-    """Log to the console and to data/logs/higgs.log (the file keeps every run's details)."""
+def _setup_logging(verbose: bool, *, quiet_console: bool = False) -> None:
+    """Log to data/logs/higgs.log (every run's details) and to the console.
+
+    quiet_console=True (used by `find`) shows only warnings on screen, so the demo output
+    stays a clean table; the log file still gets everything at INFO level.
+    """
     LOG_DIR.mkdir(parents=True, exist_ok=True)
+    console = logging.StreamHandler()
+    if quiet_console and not verbose:
+        console.setLevel(logging.WARNING)
     logging.basicConfig(
         level=logging.DEBUG if verbose else logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
         datefmt="%H:%M:%S",
-        handlers=[logging.StreamHandler(), logging.FileHandler(LOG_DIR / "higgs.log")],
+        handlers=[console, logging.FileHandler(LOG_DIR / "higgs.log")],
     )
-    # Libraries log every HTTP request at INFO; keep only their warnings.
-    for noisy in ("urllib3", "httpx", "httpcore", "anthropic"):
-        logging.getLogger(noisy).setLevel(logging.WARNING)
+    # Libraries log every HTTP request at INFO; keep only their warnings. ("primp" is the
+    # HTTP client inside ddgs; "ddgs" warns about every search engine that fails.)
+    for noisy in ("urllib3", "httpx", "httpcore", "anthropic", "primp", "ddgs"):
+        logging.getLogger(noisy).setLevel(logging.ERROR if noisy == "ddgs" else logging.WARNING)
 
 
 @app.command()
@@ -99,6 +112,31 @@ def scrape(
 def stores() -> None:
     """Print the per-store status table."""
     typer.echo(status_table(db.connect()))
+
+
+@app.command()
+def find(
+    request: Annotated[str, typer.Argument(help='What you need, e.g. "RTX 4060 under 1200 GEL"')],
+    ai: Annotated[
+        bool, typer.Option("--ai", help="Add a short recommendation from the local qwen3:8b")
+    ] = False,
+    web: Annotated[
+        bool, typer.Option("--web/--no-web", help="Fall back to web search")
+    ] = WEB_SEARCH_ENABLED,
+    limit: Annotated[int, typer.Option(help="Products shown in the table")] = FIND_LIMIT,
+    verbose: bool = False,
+) -> None:
+    """Search the catalog (then the web) and print the products as a table."""
+    _setup_logging(verbose, quiet_console=True)
+    result = find_products(db.connect(), request, web=web, limit=limit)
+    if result.web_status:
+        typer.echo(result.web_status)
+    typer.echo(result.heading + "\n")
+    if result.products:
+        typer.echo(format_table(result.products))
+    if ai:
+        typer.echo("\nAI recommendation (qwen3:8b, based only on the table above):")
+        typer.echo(ai_recommendation(request, result.products))
 
 
 @app.command()

@@ -57,6 +57,18 @@ LLM_PAGES_PER_STORE = 200  # cost cap: LLM extractions per store per run
 CLASSIFY_BATCH_SIZE = 40  # product names per LLM category-classification call
 
 
+# ===== `higgs find` (catalog search + web fallback + optional local AI summary) =====
+FIND_LIMIT = 10  # products shown in the results table
+# Web search fallback with the ddgs package (no API key). On by default; `--no-web` or
+# False here turns it off.
+WEB_SEARCH_ENABLED = True
+WEB_SEARCH_TIMEOUT_S = 20  # total seconds we wait for the search engines
+WEB_SEARCH_PAGES = 3  # Georgian store pages fetched from the top search results
+# Local model for `higgs find --ai` (runs in Ollama; `ollama pull qwen3:8b` once).
+LOCAL_LLM_MODEL = "qwen3:8b"
+OLLAMA_URL = os.getenv("OLLAMA_HOST", "http://localhost:11434")
+
+
 def user_agent() -> str:
     """Return the User-Agent header sent to every store.
 
