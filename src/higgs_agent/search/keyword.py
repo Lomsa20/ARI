@@ -151,12 +151,12 @@ def _glued_variants(keywords: list[str], part_numbers: list[str]) -> list[list[s
 
 
 def _filters(max_price: float | None) -> tuple[str, list[float]]:
-    """SQL conditions every result must meet: not out of stock, and within the budget.
+    """SQL conditions every result must meet: in scope, not out of stock, within the budget.
 
     Products with an unknown price are left out when there is a budget, because we can't
-    promise they fit it.
+    promise they fit it. Off-topic products (category out_of_scope) are never shown.
     """
-    sql = "(p.in_stock IS NULL OR p.in_stock = 1)"
+    sql = "p.category != 'out_of_scope' AND (p.in_stock IS NULL OR p.in_stock = 1)"
     args: list[float] = []
     if max_price is not None:
         sql += " AND p.price_gel IS NOT NULL AND p.price_gel <= ?"

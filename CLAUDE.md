@@ -7,7 +7,7 @@ Guidance for Claude Code in this repository. The full project spec is `docs/agen
 A course project (Higgs AI agent course): a shopping agent for Georgian online tech stores. The user describes what they need in plain language, in Georgian or English. The agent finds matching products across stores, compares prices, and recommends the best options with links.
 
 - **Stores:** every Georgian online tech store that allows automated access. Adding a store means adding its domain to `config/stores.yaml`, not writing code.
-- **Products:** PC parts and computers, peripherals, networking, cables, development boards, electronic components, power, tools (taxonomy in `catalog/categories.py`).
+- **Products:** PC parts and computers, peripherals, networking, cables, development boards, electronic components, power, tools; since 2026-11-21 also phones and accessories, printers and ink, gaming, audio and video, cameras and security (taxonomy in `catalog/categories.py`). `other` = in scope but unclassified; `out_of_scope` = clearly off-topic (lighting, wall sockets, keychains), kept but hidden from search and coverage stats.
 - **Non-goals:** bypassing bot protection, checkout or payments, user accounts, hand-written per-store scrapers, a web UI before the CLI agent works.
 - Solo project, under a month. Work milestone by milestone (bottom of this file).
 
@@ -58,8 +58,8 @@ Pipeline order everywhere: **scrape -> catalog -> search -> agent**.
    - Part numbers: shown form plus normalized form (uppercase, spaces and hyphens removed). Sizes (`64GB`, `2x16GB`) and standards (`DDR5`, `CL36`, `AX3000`) are excluded.
    - Brand and MPN come from JSON-LD, else from spec rows (Brand / Part Number / მწარმოებელი).
    - URLs lose tracking parameters.
-   - Category: keyword rules first (store breadcrumb deepest level first, then name, then URL); products no rule matches are classified by the LLM in batches of 40 (cached).
-   - Scope check: drop out-of-scope breadcrumbs; in `mixed: true` stores, also drop `other`.
+   - Category (`map_category`): an off-topic breadcrumb (furniture, "Electrical > Lighting", ...) makes it `out_of_scope`; else keyword rules on the store breadcrumb (deepest level first), then the name, then the store's `url_categories` codes, then the URL words. No match: an earlier LLM answer from `llm_cache` (also with `--no-llm`), else the LLM in batches of 40 (cached), else `other`.
+   - Scope: specialist stores keep everything (off-topic marked `out_of_scope`); `mixed: true` stores drop `other` and `out_of_scope`.
 7. **store**: `db.upsert()` by canonical URL, keeping the FTS5 index in sync.
 
 Then the store's status is saved in `store_status`, and `docs/stores.md` is regenerated between its `stores-table` markers. Hand-written notes outside the markers are kept.
@@ -71,7 +71,7 @@ Then the store's status is saved in `store_status`, and `docs/stores.md` is rege
 | `works` | at least 50% of fetched pages have usable JSON-LD | scraped |
 | `needs_fallback` | fewer than 50%, or no product URLs found | scraped |
 | `blocked` | bot challenge or robots.txt | skipped unless `--recheck` |
-| `unreachable` | TLS, DNS or connection failure, with the reason in notes | retried |
+| `unreachable` | TLS, DNS or connection failure, with the reason in notes. A failure mid-run is first waited out (`OUTAGE_WAITS_S`, ~18 min: on 2026-11-21 our own network dropped and six stores failed in one minute); products already scraped are kept | retried |
 
 **Politeness:**
 
@@ -82,7 +82,12 @@ Then the store's status is saved in `store_status`, and `docs/stores.md` is rege
 - The User-Agent is `higgs-agent/0.1 (student project; contact: $HIGGS_CONTACT)`.
 - A failing page or store is logged and skipped; it never stops the run. Logs go to `data/logs/higgs.log`.
 
-**Store config** (`config/stores.yaml`): `domain` (required), `enabled`, `sitemap` (`auto` or URLs), `notes`, `status` (known status of disabled stores), `delay`, `lang`, `mixed`, `exclude`, `product_url_pattern`, `start_urls`. Store quirks go into these keys, never into per-store code.
+**Store config** (`config/stores.yaml`): `domain` (required), `enabled`, `sitemap` (`auto` or URLs), `notes`, `status` (known status of disabled stores), `delay`, `lang`, `mixed`, `exclude`, `product_url_pattern`, `start_urls`, `url_categories` (URL path regex -> `category[/subcategory]`, validated against TAXONOMY; chip.ge uses it). Store quirks go into these keys, never into per-store code.
+
+**Re-categorizing without re-scraping** (`scrapers/reclassify.py`):
+- `higgs reclassify`: re-runs the rules over every stored product (breadcrumb rebuilt from `specs["store_category"]`), keeps cached LLM answers, never deletes. Run it after any rule change.
+- `higgs classify --local`: qwen3:8b (thinking off) on what is left in `other`, batches of 20, saved after each batch and cached, so Ctrl+C is safe. Hours on the CPU: run it overnight, never while the user is testing the app, then re-index the changed products.
+- `higgs coverage`: writes `docs/coverage.md` (category x store counts, none/few flags, probe terms); the "before" snapshot and findings above its markers are hand-written.
 
 ## Catalog (`src/higgs_agent/catalog/`)
 
@@ -199,6 +204,9 @@ langchain, langchain-anthropic, langchain-ollama, requests, lxml, pyyaml, pydant
 | `stores`: print the per-store status table | done (M1) |
 | `find "<request>" [--ai] [--web/--no-web] [--limit N]`: catalog search + web fallback + table (demo; also `./run.sh`) | done |
 | `fixture <product-url>`: save a page as a test fixture (development helper) | done (M1) |
+| `coverage`: write docs/coverage.md | done |
+| `reclassify`: re-run the category rules over the stored catalog | done |
+| `classify [--local/--cloud] [--limit N]`: LLM categories for what is left in `other` | done |
 | `index`: build/refresh FTS5 + Chroma | M2 |
 | `ask "<request>"`: one-shot recommendation | M3 |
 | `chat`: multi-turn chat with memory; `/new` starts a new thread | M3 |
@@ -224,10 +232,13 @@ langchain, langchain-anthropic, langchain-ollama, requests, lxml, pyyaml, pydant
 config/stores.yaml           store domains + options (commented)
 docs/agent_spec.json         the project spec (v2.0)
 docs/stores.md               per-store status (generated table) + research notes
+docs/coverage.md             products per category per store (generated) + findings
 src/higgs_agent/
   config.py                  settings, model factory, User-Agent, store list
   catalog/  models.py  categories.py  normalize.py  db.py
-  scrapers/ http.py  discover.py  jsonld.py  llm_extract.py  pipeline.py
+  scrapers/ http.py  discover.py  jsonld.py  llm_extract.py  pipeline.py  reclassify.py
+  catalog/coverage.py        docs/coverage.md report
+  reports.py                 writes generated tables between markers in docs/*.md
   search/   keyword.py  web.py   (M2: embeddings.py  index.py  hybrid.py)
   find.py                    `higgs find`: catalog -> web fallback -> table -> optional --ai
   agent/    (M3) models.py  state.py  nodes.py  router.py  web_search.py  prompts.py  graph.py

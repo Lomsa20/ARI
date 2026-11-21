@@ -1,10 +1,13 @@
 """Command-line interface: `higgs <command>`.
 
 Commands so far (more arrive with later milestones):
-  scrape   run the scraping pipeline for all enabled stores, or the ones given with --store
-  stores   print the per-store status table (same table as docs/stores.md)
-  find     search the catalog for a request, fall back to the web, show a table (demo)
-  fixture  save a product page as a regression-test fixture (development helper)
+  scrape      run the scraping pipeline for all enabled stores, or the ones given with --store
+  stores      print the per-store status table (same table as docs/stores.md)
+  coverage    write docs/coverage.md (products per category per store)
+  reclassify  re-run the category rules over the stored catalog
+  classify    let an LLM (local qwen3:8b by default) categorize what is left in "other"
+  find        search the catalog for a request, fall back to the web, show a table (demo)
+  fixture     save a product page as a regression-test fixture (development helper)
 
 Built with typer: each function below is a command, and its parameters become options.
 Pipeline position: the user-facing entry point to every stage.
@@ -14,14 +17,18 @@ from __future__ import annotations
 
 import gzip
 import logging
+from collections import Counter
 from typing import Annotated
 
 import typer
 
 from higgs_agent.catalog import db
+from higgs_agent.catalog.coverage import write_coverage
 from higgs_agent.config import (
+    CLASSIFY_BATCH_SIZE,
     FIND_LIMIT,
     LLM_PAGES_PER_STORE,
+    LOCAL_CLASSIFY_BATCH_SIZE,
     LOG_DIR,
     RAW_DIR,
     ROOT,
@@ -29,11 +36,13 @@ from higgs_agent.config import (
     make_chat_model,
     select_stores,
 )
-from higgs_agent.find import ai_recommendation, format_table
+from higgs_agent.find import ai_recommendation, format_table, make_local_llm
 from higgs_agent.find import find as find_products
 from higgs_agent.scrapers.http import PoliteClient, host_of
 from higgs_agent.scrapers.jsonld import extract_jsonld
 from higgs_agent.scrapers.pipeline import run_stores, status_table
+from higgs_agent.scrapers.reclassify import classify_leftovers
+from higgs_agent.scrapers.reclassify import reclassify as reclassify_catalog
 
 app = typer.Typer(
     no_args_is_help=True, add_completion=False, help="Georgian tech-store shopping agent"
@@ -112,6 +121,58 @@ def scrape(
 def stores() -> None:
     """Print the per-store status table."""
     typer.echo(status_table(db.connect()))
+
+
+@app.command()
+def coverage() -> None:
+    """Write docs/coverage.md: products per category per store, gaps, probe terms."""
+    write_coverage(db.connect())
+    typer.echo("docs/coverage.md updated")
+
+
+@app.command()
+def reclassify(verbose: bool = False) -> None:
+    """Re-run the category rules over the stored catalog (no fetching, no LLM calls)."""
+    _setup_logging(verbose)
+    result = reclassify_catalog(db.connect())
+    typer.echo(f"{result.checked} products checked, {result.changed} changed")
+    _print_moves(result.moves)
+
+
+@app.command()
+def classify(
+    local: Annotated[
+        bool, typer.Option("--local/--cloud", help="Local qwen3:8b (default) or Claude")
+    ] = True,
+    limit: Annotated[int | None, typer.Option(help="At most this many products (a trial)")] = None,
+    verbose: bool = False,
+) -> None:
+    """Ask an LLM to categorize the products still in "other" (batched, cached, resumable).
+
+    With the local model this takes hours on a CPU: run it overnight. Ctrl+C is safe;
+    the next run continues where this one stopped.
+    """
+    _setup_logging(verbose)
+    if local:
+        model, batch_size = make_local_llm(num_predict=2000), LOCAL_CLASSIFY_BATCH_SIZE
+    else:
+        model, batch_size = make_chat_model(), CLASSIFY_BATCH_SIZE
+
+    def progress(done: int, total: int) -> None:
+        """One line per batch, so an overnight run shows how far it got."""
+        typer.echo(f"{done}/{total} products classified")
+
+    result = classify_leftovers(
+        db.connect(), model, batch_size=batch_size, limit=limit, progress=progress
+    )
+    typer.echo(f"{result.changed} of {result.checked} products moved out of 'other'")
+    _print_moves(result.moves)
+
+
+def _print_moves(moves: Counter[tuple[str, str]]) -> None:
+    """Print 'old -> new: count' lines, biggest move first."""
+    for (old, new), count in moves.most_common():
+        typer.echo(f"  {old:24} -> {new:24} {count}")
 
 
 @app.command()

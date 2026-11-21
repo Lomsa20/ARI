@@ -37,6 +37,7 @@ RAW_DIR = DATA_DIR / "raw"  # cached pages: data/raw/<domain>/<hash>.html.gz
 LOG_DIR = DATA_DIR / "logs"
 STORES_FILE = ROOT / "config" / "stores.yaml"
 STORES_REPORT = ROOT / "docs" / "stores.md"  # status table written by scrapers/pipeline.py
+COVERAGE_REPORT = ROOT / "docs" / "coverage.md"  # written by catalog/coverage.py
 
 # ===== LLM =====
 # One-line switch: ("anthropic", "claude-sonnet-5-5") if recommendations need a stronger
@@ -55,6 +56,9 @@ REQUEST_TIMEOUT_S = 15
 MAX_RETRIES = 3  # on 429, 5xx and timeouts; bot challenges are never retried
 LLM_PAGES_PER_STORE = 200  # cost cap: LLM extractions per store per run
 CLASSIFY_BATCH_SIZE = 40  # product names per LLM category-classification call
+# Smaller batches for the local qwen3:8b (`higgs classify --local`): an 8B model keeps a
+# 20-item numbered list straight more reliably, and one batch takes ~1-2 minutes on a CPU.
+LOCAL_CLASSIFY_BATCH_SIZE = 20
 
 
 # ===== `higgs find` (catalog search + web fallback + optional local AI summary) =====
@@ -133,6 +137,13 @@ class StoreConfig(BaseModel):
     start_urls: list[str] = Field(
         default_factory=list, description="Category pages to crawl when there is no sitemap"
     )
+    url_categories: dict[str, str] = Field(
+        default_factory=dict,
+        description=(
+            "URL path regex -> 'category' or 'category/subcategory', for stores whose URLs "
+            "encode the product type; used when breadcrumb and name rules find nothing"
+        ),
+    )
 
     @field_validator("domain")
     @classmethod
@@ -140,6 +151,16 @@ class StoreConfig(BaseModel):
         """Accept 'https://www.x.ge/' too: store the bare domain 'x.ge'."""
         value = value.strip().lower().removeprefix("https://").removeprefix("http://")
         return value.strip("/").removeprefix("www.")
+
+    @field_validator("url_categories")
+    @classmethod
+    def _check_url_categories(cls, value: dict[str, str]) -> dict[str, str]:
+        """Fail at load time on a category typo; imported here to keep config import-light."""
+        from higgs_agent.catalog.categories import check_category_target
+
+        for target in value.values():
+            check_category_target(target)
+        return value
 
     @property
     def base_url(self) -> str:

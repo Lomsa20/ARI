@@ -39,7 +39,7 @@ import requests
 from langchain_core.language_models import BaseChatModel
 
 from higgs_agent.catalog import db
-from higgs_agent.catalog.categories import in_scope, map_category
+from higgs_agent.catalog.categories import OUT_OF_SCOPE_CATEGORY, keep_product, map_category
 from higgs_agent.catalog.db import StoreStatus
 from higgs_agent.catalog.models import Product
 from higgs_agent.catalog.normalize import build_product
@@ -52,6 +52,7 @@ from higgs_agent.config import (
     load_stores,
     user_agent,
 )
+from higgs_agent.reports import replace_generated
 from higgs_agent.scrapers.discover import discover
 from higgs_agent.scrapers.http import (
     BlockedError,
@@ -61,7 +62,11 @@ from higgs_agent.scrapers.http import (
     UnreachableError,
 )
 from higgs_agent.scrapers.jsonld import extract_jsonld, looks_like_product_page
-from higgs_agent.scrapers.llm_extract import classify_products, extract_with_llm
+from higgs_agent.scrapers.llm_extract import (
+    cached_categories,
+    classify_products,
+    extract_with_llm,
+)
 
 log = logging.getLogger(__name__)
 
@@ -85,7 +90,7 @@ class RunStats:
     llm_calls: int = 0  # real LLM calls (cache hits are free and not counted)
     llm_skipped: int = 0  # pages that needed the LLM but it was off or over budget
     not_products: int = 0  # pages the LLM said aren't product pages
-    out_of_scope: int = 0  # products dropped by the scope check
+    out_of_scope: int = 0  # products marked out_of_scope (dropped in mixed stores)
     errors: int = 0  # pages that failed (404, timeout, ...)
     saved: int = 0  # products written to the catalog
 
@@ -205,7 +210,7 @@ def _scrape_pages(
     llm_budget: int,
 ) -> None:
     """Steps 3-7 for every URL: fetch, extract, normalize, store (in batches)."""
-    batch: list[tuple[Product, bool, list[str]]] = []  # (product, needs LLM category, breadcrumbs)
+    batch: list[tuple[Product, bool]] = []  # (product, no rule matched: needs the LLM)
     errors_in_a_row = 0
     llm_failures = 0
 
@@ -261,7 +266,9 @@ def _scrape_pages(
             source = "llm"
 
         # ----- Step 6: normalize -----
-        mapped = map_category(draft.breadcrumbs, name=draft.name, url=page.url)
+        mapped = map_category(
+            draft.breadcrumbs, name=draft.name, url=page.url, url_rules=store.url_categories
+        )
         category, subcategory = mapped or ("other", None)  # "other" for now; LLM may refine
         product = build_product(
             draft,
@@ -274,7 +281,7 @@ def _scrape_pages(
         if product is None:
             stats.errors += 1
             continue
-        batch.append((product, mapped is None, draft.breadcrumbs))
+        batch.append((product, mapped is None))
 
         # ----- Step 7: store, in batches -----
         if len(batch) >= SAVE_BATCH:
@@ -303,33 +310,35 @@ def _fetch_through_outages(client: PoliteClient, url: str, domain: str) -> Page:
 def _save_batch(
     store: StoreConfig,
     conn: sqlite3.Connection,
-    batch: list[tuple[Product, bool, list[str]]],
+    batch: list[tuple[Product, bool]],
     stats: RunStats,
     llm: BaseChatModel | None,
 ) -> BaseChatModel | None:
-    """Classify leftovers with the LLM, apply the scope check, and upsert the batch.
+    """Categorize leftovers, apply the scope rule, and upsert the batch.
 
+    Products no keyword rule could place get an earlier LLM answer from the cache (free,
+    so also in --no-llm runs), else one LLM call for the whole batch when an LLM is given.
     Returns the LLM to keep using (None if it failed with an auth error).
     """
-    # Products no keyword rule could categorize: one LLM call for the whole batch.
-    leftovers = [product for product, needs_llm, _ in batch if needs_llm]
-    answers: dict[str, tuple[str, str | None]] = {}
-    if leftovers and llm is not None:
+    leftovers = [product for product, needs_llm in batch if needs_llm]
+    answers = cached_categories(conn, leftovers)
+    uncached = [product for product in leftovers if product.id not in answers]
+    if uncached and llm is not None:
         try:
-            answers = classify_products(llm, conn, leftovers)
+            answers |= classify_products(llm, conn, uncached)
         except Exception as e:  # noqa: BLE001 - classification is optional; never fatal
             log.warning("[%s] category classification failed: %s", store.domain, e)
             if _is_auth_error(e):
                 llm = None
 
     keep = []
-    for product, _, breadcrumbs in batch:
+    for product, _ in batch:
         if product.id in answers:
             product.category, product.subcategory = answers[product.id]
-        if not in_scope(product.category, breadcrumbs, mixed_store=store.mixed):
-            stats.out_of_scope += 1
-            continue
-        keep.append(product)
+        if product.category == OUT_OF_SCOPE_CATEGORY:
+            stats.out_of_scope += 1  # kept (hidden from search) unless the store is mixed
+        if keep_product(product.category, mixed_store=store.mixed):
+            keep.append(product)
     stats.saved += db.upsert(conn, keep)
     return llm
 
@@ -459,12 +468,4 @@ def write_report(
     The table sits between the TABLE_START/TABLE_END markers; hand-written research
     notes elsewhere in the file are left untouched. Side effect: writes the file.
     """
-    table = f"{TABLE_START}\n{status_table(conn, stores)}\n{TABLE_END}"
-    text = path.read_text(encoding="utf-8") if path.exists() else "# Stores\n\n"
-    start, end = text.find(TABLE_START), text.find(TABLE_END)
-    if start != -1 and end != -1:
-        text = text[:start] + table + text[end + len(TABLE_END) :]
-    else:
-        text = text.rstrip() + "\n\n" + table + "\n"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
+    replace_generated(path, TABLE_START, TABLE_END, status_table(conn, stores), "Stores")

@@ -4,7 +4,8 @@ import pytest
 
 from higgs_agent.catalog.categories import (
     TAXONOMY,
-    in_scope,
+    check_category_target,
+    keep_product,
     map_category,
     url_out_of_scope,
 )
@@ -45,7 +46,19 @@ def test_deepest_breadcrumb_wins():
         ("TP-Link USB WiFi adapter", ("networking", "network_card")),  # not a cable adapter
         ("Kingston USB flash drive 64GB", ("pc_components", "storage")),  # not a USB cable
         ("Samsung LED monitor 24", ("peripherals", "monitor")),  # LED doesn't make it a diode
-        ("Apple iPhone 13 Pro დამცავები", ("other", None)),  # phone accessories: outside
+        ("Apple iPhone 13 Pro დამცავები", ("phones_and_accessories", "screen_protector")),
+        ("Rode USB microphone NT-USB", ("audio_and_video", "microphone")),  # USB, not a cable
+        ("XLR microphone cable 3m", ("cables_and_adapters", None)),  # a cable, not a microphone
+        ("Samsung Galaxy Watch 7 heart rate monitor", ("phones_and_accessories", "wearable")),
+        ("Lenovo Legion laptop backpack 16", ("computers", "laptop_accessory")),
+        ("Canon INK GI-441 C Cyan", ("printers_and_ink", "ink_and_toner")),
+        ("Doom: The Dark Ages Game for Sony PS5", ("gaming", "game")),
+        ("Apple iPhone 17 Pro 256GB 8GB RAM", ("phones_and_accessories", "smartphone")),
+        ("Ovose Ultraslim Case Skid Series Realme C63", ("phones_and_accessories", "phone_case")),
+        ("Xiaomi Redmi Pad 2 8/256GB Wi-Fi", ("phones_and_accessories", "tablet")),
+        ("Vents exhaust fan 100 mm", ("out_of_scope", None)),
+        ("Gembird SPG3-B-6C Surge Protector 5x1.8m", ("cables_and_adapters", "power_cable")),
+        ("SFP 1.25G BiDi 60km 1310/1550", ("networking", "network_card")),
         ("Push-button 464 B 250V 16A", ("electronic_components", None)),
     ],
 )
@@ -59,12 +72,60 @@ def test_unmatched_products_are_left_for_the_llm():
     assert map_category([], name="TP-Link Archer C6 AC1200 Black") is None
 
 
+@pytest.mark.parametrize(
+    ("breadcrumbs", "expected"),
+    [
+        # pcshop.ge files GPUs under "Graphics Adapters": once these sat in cables.
+        (["Shop", "PC Hardware", "Graphics Adapters"], ("pc_components", "gpu")),
+        (["PC Hardware", "Power Supplies ATX"], ("pc_components", "psu")),  # plural
+        (["Shop", "PC Hardware", "Cases"], ("pc_components", "case")),
+        # "Tablet" in a laptop section must not make laptops tablets.
+        (["Notebooks", "Ultraslim and Tablet Notebooks"], ("computers", "laptop")),
+        (["Shop", "Periphery", "Ink Printers"], ("printers_and_ink", "printer")),
+        (["Consumables", "Laser Cartridges"], ("printers_and_ink", "ink_and_toner")),
+        (["Power Products", "UPS"], ("power", "ups")),
+        # elshop.ge's lighting: off-topic, even though "LED strips" alone would be a diode.
+        (["Electrical", "Lighting", "LED strips"], ("out_of_scope", None)),
+        (["Electrical", "Switches and sockets", "Wall switches"], ("out_of_scope", None)),
+    ],
+)
+def test_breadcrumb_rules_found_in_the_coverage_check(breadcrumbs, expected):
+    """Store sections that the 2026-11-21 coverage check (docs/coverage.md) found misfiled."""
+    assert map_category(breadcrumbs, name="X 123") == expected
+
+
+def test_store_url_codes_are_used_when_the_rules_find_nothing():
+    """chip.ge: '/cab333' is a cable even though the name ('hoco UA20') says nothing."""
+    rules = {r"^/cab\d": "cables_and_adapters", r"^/kch\d": "out_of_scope"}
+    assert map_category(
+        [], name="hoco UA20 Presage", url="https://chip.ge/cab333", url_rules=rules
+    ) == (
+        "cables_and_adapters",
+        None,
+    )
+    # A name rule still wins over the URL code.
+    assert map_category(
+        [], name="Kingston USB flash drive", url="https://chip.ge/cab9", url_rules=rules
+    ) == ("pc_components", "storage")
+
+
+def test_url_category_typos_fail_loudly():
+    """config/stores.yaml targets are checked against TAXONOMY at load time."""
+    assert check_category_target("power/charger") == "power/charger"
+    for bad in ("cabels", "power/gpu"):
+        with pytest.raises(ValueError):
+            check_category_target(bad)
+
+
 def test_scope_rules():
-    """Jewellery breadcrumbs are dropped everywhere; 'other' only in mixed stores."""
-    assert not in_scope("other", ["სამკაულები", "ბეჭდები"], mixed_store=False)
-    assert not in_scope("other", [], mixed_store=True)
-    assert in_scope("other", [], mixed_store=False)  # tech stores keep uncategorized items
-    assert in_scope("computers", ["Home", "Laptops"], mixed_store=True)
+    """Specialist stores keep everything (off-topic marked, not dropped); mixed stores keep
+    only products in a real category."""
+    assert keep_product("out_of_scope", mixed_store=False)  # kept, hidden from search
+    assert keep_product("other", mixed_store=False)  # tech stores keep uncategorized items
+    assert not keep_product("other", mixed_store=True)
+    assert not keep_product("out_of_scope", mixed_store=True)
+    assert keep_product("computers", mixed_store=True)
+    assert map_category(["სამკაულები", "ბეჭდები"], name="ring") == ("out_of_scope", None)
 
 
 def test_url_scope_uses_word_boundaries():

@@ -5,7 +5,8 @@ Every product gets a top-level `category` (e.g. "pc_components") and, when known
 matches are classified by the LLM in batches (scrapers/llm_extract.py).
 
 The scope rules decide what is "IT and electronics": store sections such as furniture,
-kitchen or cosmetics are skipped before their pages are even downloaded.
+kitchen or cosmetics are skipped before their pages are even downloaded, and off-topic
+products that still get through are marked "out_of_scope" (hidden from search).
 
 Pipeline position: scrape -> [catalog] -> search -> agent. Used by scrapers/discover.py
 (URL scope) and scrapers/pipeline.py (category mapping, product scope).
@@ -17,10 +18,12 @@ import re
 from urllib.parse import unquote, urlsplit
 
 # ===== Taxonomy =====
-# Top-level category -> its subcategories (from the project spec).
+# Top-level category -> its subcategories. The first nine come from the project spec; the
+# five after them were added on 2026-11-21 for big in-scope groups that sat in "other"
+# (see docs/coverage.md).
 TAXONOMY: dict[str, list[str]] = {
     "pc_components": ["cpu", "gpu", "motherboard", "ram", "storage", "psu", "case", "cooling"],
-    "computers": ["laptop", "desktop", "mini_pc"],
+    "computers": ["laptop", "desktop", "mini_pc", "laptop_accessory"],
     "peripherals": ["monitor", "keyboard", "mouse", "headset", "webcam"],
     "networking": ["router", "switch", "access_point", "network_card"],
     "cables_and_adapters": ["hdmi", "displayport", "usb", "ethernet", "power_cable", "adapter"],
@@ -35,25 +38,68 @@ TAXONOMY: dict[str, list[str]] = {
         "relay",
         "connector",
     ],
-    "power": ["power_module", "battery", "charger"],
+    "power": ["power_module", "battery", "charger", "ups"],
     "tools": ["soldering", "multimeter", "breadboard", "jumper_wires"],
+    "phones_and_accessories": [
+        "smartphone",
+        "tablet",
+        "wearable",
+        "phone_case",
+        "screen_protector",
+        "phone_holder",
+    ],
+    "printers_and_ink": ["printer", "ink_and_toner", "scanner"],
+    "gaming": ["console", "game", "controller", "gaming_furniture", "vr_headset"],
+    "audio_and_video": ["speaker", "microphone", "tv", "projector"],
+    "cameras_and_security": ["security_camera", "video_recorder", "intercom", "camera"],
+    # In scope (sold by a tech store) but not classified yet: the keyword rules found
+    # nothing and no LLM has looked at it. Search still shows these products.
     "other": [],
+    # Clearly not tech (lighting, wall sockets, keychains, home appliances): kept in the
+    # catalog so a rule change can bring them back, but hidden from search and left out
+    # of the coverage statistics.
+    "out_of_scope": [],
 }
 CATEGORY_KEYS = list(TAXONOMY)
 SUBCATEGORY_KEYS = [sub for subs in TAXONOMY.values() for sub in subs]
+OUT_OF_SCOPE_CATEGORY = "out_of_scope"
+
+# Prefix for rules that must not fire on cables: "USB microphone" is a microphone, but
+# "microphone cable" is a cable. (?!...) is a negative lookahead: the rule matches only
+# if the word "cable" appears nowhere in the text.
+_NOT_A_CABLE = r"^(?!.*(?:\bcables?\b|კაბელ))(?=.*(?:"
+_END = r"))"
 
 # ===== Keyword rules =====
 # (regex, category, subcategory), tried top to bottom; the first match wins, so the order
 # matters. Patterns cover English and Georgian; Georgian ones are word stems (no \b),
 # because Georgian words take endings (ლეპტოპი, ლეპტოპის, ლეპტოპები).
 _RULES: list[tuple[str, str, str | None]] = [
-    # --- Power first: "laptop charger" is a charger, not a laptop ---
-    (r"\bchargers?\b|დამტენ", "power", "charger"),
+    # --- Clearly off-topic first, for stores whose only clue is the product name ---
+    (
+        (
+            r"chandelier|ლუსტრ|\bsconces?\b|floodlight|\blamps?\b|ნათურ|wall switch|"
+            r"power socket|faceplate|circuit breaker|distribution (?:board|panel)|junction box|"
+            r"keychain|key ring|ბრელოკ|\bwallets?\b|საფულ|\bstickers?\b|სტიკერ|sunglasses|"
+            r"air purifier|\bkettle|hair ?dryer|toothbrush|\bumbrella|exhaust fan|"
+            r"ventilation fan"
+        ),
+        "out_of_scope",
+        None,
+    ),
+    # --- Power: "laptop charger" is a charger, not a laptop ---
+    (
+        r"\bchargers?\b|დამტენ|wireless charg|charging (?:station|dock|stand|pad)",
+        "power",
+        "charger",
+    ),
     (
         r"\bbatter(?:y|ies)\b|ბატარე|აკუმულატორ|power ?bank|პაუერ ?ბანკ|\b18650\b|li-?ion|\blipo\b",
         "power",
         "battery",
     ),
+    (r"\bups\b|uninterruptible|უწყვეტი კვების", "power", "ups"),
+    (r"power station|portable power|\binverter\b|ინვერტორ", "power", "power_module"),
     (
         (
             r"power module|\bbuck\b|boost converter|step[- ]?(?:down|up)|dc-dc|ac-dc|led driver|"
@@ -98,20 +144,72 @@ _RULES: list[tuple[str, str, str | None]] = [
         "electronic_components",
         None,
     ),
-    # --- Webcams before the "camera" rule below ---
+    # --- Webcams before the camera rules below ---
     (r"webcam|web ?camera|ვებ ?კამერ", "peripherals", "webcam"),
-    # --- Outside our taxonomy, so explicitly "other" (and never sent to the LLM classifier):
-    # phones, tablets, watches, TVs, printers, cameras, phone cases, bags, laptop stands ---
+    # --- Laptop bags and stands before the laptop rule ("laptop backpack" isn't a laptop) ---
     (
         (
-            r"smartphone|\bphones?\b|ტელეფონ|tablet|პლანშეტ|\bipad\b|\biphone\b|"
-            r"\bgalaxy (?:s|a|z|tab)\d*|smart ?watch|სმარტ საათ|\btv\b|televis|ტელევიზორ|"
-            r"projector|პროექტორ|printer|პრინტერ|speaker|დინამიკ|camera|კამერ|\bcovers?\b|"
-            r"screen protector|დამცავ|\bbags?\b|ჩანთ|backpack|sleeve|laptop (?:case|stand)|"
-            r"cooling pad|laptop cooler"
+            r"(?:laptop|notebook|macbook)\b.{0,40}\b(?:bags?|cases?|sleeves?|stands?|backpacks?|"
+            r"covers?)\b|laptop[ -]accessor|cooling pad|laptop cooler|\bbackpacks?\b|"
+            r"\bsleeves?\b|\bbags?\b|ჩანთ"
         ),
-        "other",
+        "computers",
+        "laptop_accessory",
+    ),
+    # --- Phone accessories before cameras and cables ("lens protector for iPhone") ---
+    (
+        r"(?:mobile|phone|tablet|smart ?watch|e-?book|ipad)[ -]?accessor|მობილურის აქსესუარ",
+        "phones_and_accessories",
         None,
+    ),
+    (
+        (
+            r"screen protector|tempered glass|safety glass|protective (?:glass|film)|hydrogel|"
+            r"lens protector|ეკრანის დამცავ|დამცავი მინ|დამცავები"
+        ),
+        "phones_and_accessories",
+        "screen_protector",
+    ),
+    (
+        (
+            r"\bcases?\b.{0,40}\b(?:iphone|ipad|galaxy|redmi|xiaomi|pixel|phone|airpods|"
+            r"realme|poco|honor|huawei|oneplus|samsung|nokia|motorola|oppo|vivo|tecno|infinix)|"
+            r"(?:iphone|ipad|galaxy|phone|tablet|magsafe)\b.{0,40}\bcases?\b|carrying cases?|"
+            r"\bbumper\b|ქეის|ჩეხოლ|\bcovers?\b|flip ?cover|\bfolio\b"
+        ),
+        "phones_and_accessories",
+        "phone_case",
+    ),
+    (
+        (
+            r"phone (?:holder|stand|mount)|car (?:holder|mount|cradle)|\bcradles?\b|"
+            r"magnetic holder|selfie stick|დამჭერ"
+        ),
+        "phones_and_accessories",
+        "phone_holder",
+    ),
+    # --- Cameras and security ---
+    (r"\bnvr\b|\bdvr\b|video recorder|ჩამწერ", "cameras_and_security", "video_recorder"),
+    (
+        (
+            r"ip ?camera|cctv|security camera|surveillance|bullet camera|dome camera|"
+            r"baby monitor|სათვალთვალ|სამეთვალყურეო"
+        ),
+        "cameras_and_security",
+        "security_camera",
+    ),
+    (
+        r"intercom|დომოფონ|door ?bell|კარის ზარ|access control",
+        "cameras_and_security",
+        "intercom",
+    ),
+    (
+        (
+            r"dash ?cam|action cam|\bgopro\b|insta360|\bdslr\b|mirrorless|camcorder|camera|"
+            r"კამერ|ფოტოაპარატ"
+        ),
+        "cameras_and_security",
+        "camera",
     ),
     # --- Networking before cables, so "WiFi adapter" is a network card ---
     (
@@ -122,6 +220,10 @@ _RULES: list[tuple[str, str, str | None]] = [
         "networking",
         "network_card",
     ),
+    # SFP modules plug fibre or copper into a switch: a network interface, like a NIC.
+    (r"\bsfp\+?(?:\b|\d)|transceiver", "networking", "network_card"),
+    # Server and network racks/cabinets (Georgian: რეკი, რეკები).
+    (r"\bracks?\b|network cabinet|server cabinet|\bრეკ(?:ი|ები|ის)\b", "networking", None),
     (
         r"access point|\bmesh\b|range extender|repeater|wi-?fi extender",
         "networking",
@@ -136,7 +238,8 @@ _RULES: list[tuple[str, str, str | None]] = [
         "networking",
         "switch",
     ),
-    # --- Computers before PC components: laptop names list their CPU, RAM and SSD ---
+    # --- Computers before PC components: laptop names list their CPU, RAM and SSD.
+    # Also before tablets: pcshop.ge files laptops under "Ultraslim and Tablet Notebooks" ---
     (
         (
             r"laptop|notebook|ლეპტოპ|ნოუთბუქ|macbook|chromebook|ultrabook|ideapad|thinkpad|"
@@ -152,14 +255,122 @@ _RULES: list[tuple[str, str, str | None]] = [
         "computers",
         "desktop",
     ),
+    # --- Wearables before peripherals: a watch's "heart rate monitor" isn't a monitor ---
+    (
+        (
+            r"smart ?watch|სმარტ საათ|apple watch|galaxy watch|redmi watch|\bamazfit\b|"
+            r"\bwatch \d|\bband \d|fitness (?:band|tracker)|smart (?:band|ring|glasses)|"
+            r"სმარტ ბეჭედ|watch (?:strap|band)"
+        ),
+        "phones_and_accessories",
+        "wearable",
+    ),
     # --- Peripherals before cables: "USB keyboard" is a keyboard ---
+    (
+        r"graphics? tablet|drawing tablet|pen tablet|გრაფიკული პლანშეტ|\bwacom\b|stylus|სტილუს",
+        "peripherals",
+        None,
+    ),
     (r"monitor|მონიტორ", "peripherals", "monitor"),
     (r"keyboard|კლავიატურ", "peripherals", "keyboard"),
+    (r"mouse ?pads?|mousepad|desk ?mat|მაუსპად", "peripherals", None),
     (r"\bmouse\b|\bmice\b|მაუს|თაგვ", "peripherals", "mouse"),
-    (r"headset|headphone|earphone|earbud|ყურსასმენ|airpods", "peripherals", "headset"),
+    (
+        r"headset|headphone|earphone|earbud|\bbuds\b|ყურსასმენ|airpods",
+        "peripherals",
+        "headset",
+    ),
+    # --- Gaming, printers and audio: before cables, but never for a cable ---
+    (
+        _NOT_A_CABLE
+        + (
+            r"\bgames?\b.{0,30}\b(?:ps[45]|playstation|xbox|nintendo|switch)|"
+            r"\b(?:ps[45]|playstation|xbox|nintendo switch)\b.{0,30}\bgames?\b"
+        )
+        + _END,
+        "gaming",
+        "game",
+    ),
+    (
+        _NOT_A_CABLE
+        + (
+            r"gamepad|game ?pad|game ?controller|wireless controller|dualsense|dualshock|"
+            r"joy-?con|joysticks?|ჯოისტიკ|racing wheel|steering wheel|\bbackbone one\b"
+        )
+        + _END,
+        "gaming",
+        "controller",
+    ),
+    (
+        r"gaming (?:chair|desk|table|მაგიდა|სკამ)|სათამაშო სავარძ|სავარძელ",
+        "gaming",
+        "gaming_furniture",
+    ),
+    (r"\bvr\b|virtual reality|meta quest|oculus|vision pro", "gaming", "vr_headset"),
+    (
+        _NOT_A_CABLE
+        + (
+            r"playstation|\bps[45]\b|\bxbox\b|nintendo|steam deck|rog ally|legion go|"
+            r"კონსოლ|game console|switch (?:oled|lite|2)\b"
+        )
+        + _END,
+        "gaming",
+        "console",
+    ),
+    (r"gaming[ -]accessor", "gaming", None),
+    # "Ink Printers" is a printer section, so "ink" counts only when no "printer" follows.
+    (
+        _NOT_A_CABLE + r"cartridge|toner|კარტრიჯ|ტონერ|მელან|\binks?\b(?!.*printer)" + _END,
+        "printers_and_ink",
+        "ink_and_toner",
+    ),
+    (
+        _NOT_A_CABLE + r"printer|პრინტერ|\bmfp\b|plotter|laserjet|deskjet|ecotank|pixma" + _END,
+        "printers_and_ink",
+        "printer",
+    ),
+    (_NOT_A_CABLE + r"scanner|სკანერ" + _END, "printers_and_ink", "scanner"),
+    (_NOT_A_CABLE + r"projector|პროექტორ" + _END, "audio_and_video", "projector"),
+    (
+        _NOT_A_CABLE
+        + (
+            r"\bspeakers?\b|დინამიკ|soundbar|sound ?bar|subwoofer|acoustic|acustic|აკუსტიკ|"
+            r"boombox|partybox|home theat|audio[ -]system"
+        )
+        + _END,
+        "audio_and_video",
+        "speaker",
+    ),
+    (
+        _NOT_A_CABLE + r"microphone|მიკროფონ|\bmics?\b|lavalier" + _END,
+        "audio_and_video",
+        "microphone",
+    ),
+    # --- Phones and tablets: before PC parts ("8GB RAM" in a phone name), never cables ---
+    (
+        _NOT_A_CABLE
+        + (
+            # \bpad\s?(?:\d|pro|se): Redmi Pad 2, Xiaomi Pad 7 Pro (mouse pads matched earlier)
+            r"\btablets?\b|პლანშეტ|\bipad\b|galaxy tab|\bpad\s?(?:\d|pro\b|se\b)|e-?book|"
+            r"e-?reader|kindle|\bboox\b"
+        )
+        + _END,
+        "phones_and_accessories",
+        "tablet",
+    ),
+    (
+        _NOT_A_CABLE
+        + (
+            r"smartphones?|mobile phones?|\bphones?\b|ტელეფონ|სმარტფონ|\biphone\b|"
+            r"galaxy (?:s|a|z|m|note)\s?\d|\bpixel \d|\bredmi\b|\bpoco\b|\brealme\b|oneplus"
+        )
+        + _END,
+        "phones_and_accessories",
+        "smartphone",
+    ),
     # --- Removable storage before cables: "USB flash drive" is storage ---
     (
-        r"flash drive|usb flash|pendrive|memory card|micro ?sd|\bsd card|ფლეშ",
+        r"flash drive|usb flash|pendrive|memory card|flash cards?|micro ?sd|\bsd card|ფლეშ",
         "pc_components",
         "storage",
     ),
@@ -172,23 +383,29 @@ _RULES: list[tuple[str, str, str | None]] = [
         "ethernet",
     ),
     (
-        r"power cable|power cord|კვების კაბელ|extension cord|დამაგრძელებ",
+        (
+            r"power cable|power cord|კვების კაბელ|extension cord|დამაგრძელებ|surge protector|"
+            r"power strip"
+        ),
         "cables_and_adapters",
         "power_cable",
     ),
     (r"\busb\b|type-?c|lightning|micro ?usb", "cables_and_adapters", "usb"),
+    # (?<!...) negative lookbehinds: pcshop.ge files GPUs under "Graphics Adapters".
     (
-        r"adapter|ადაპტერ|გადამყვან|converter|\bhubs?\b|docking|splitter",
+        r"(?<!graphics )(?<!video )adapter|ადაპტერ|გადამყვან|converter|\bhubs?\b|docking|splitter",
         "cables_and_adapters",
         "adapter",
     ),
     (r"\bcables?\b|კაბელ", "cables_and_adapters", None),
+    # --- TVs after cables ("HDMI cable for TV" is a cable) ---
+    (r"\btvs?\b|televis|ტელევიზორ", "audio_and_video", "tv"),
     # --- PC components; "CPU cooler" must come before the CPU rule ---
     (r"cpu cooler|liquid cool|water cool|thermal paste|თერმოპასტ", "pc_components", "cooling"),
     (
         (
-            r"video ?card|graphics ?card|ვიდეო ?ბარათ|\bgeforce\b|\bradeon\b|\b[rg]tx\s?\d{3,4}\b|"
-            r"\brx\s?\d{4}\b"
+            r"video ?card|graphics ?card|graphics adapters?|ვიდეო ?ბარათ|\bgeforce\b|\bradeon\b|"
+            r"\b[rg]tx\s?\d{3,4}\b|\brx\s?\d{4}\b"
         ),
         "pc_components",
         "gpu",
@@ -201,9 +418,12 @@ _RULES: list[tuple[str, str, str | None]] = [
     (r"motherboard|mainboard|დედა ?დაფ|დედაპლატ", "pc_components", "motherboard"),
     (r"\bram\b|memory module|ოპერატიული|\bddr\d\b|\b(?:so-?)?dimm\b", "pc_components", "ram"),
     (r"\bssd\b|\bhdd\b|hard (?:disk|drive)|nvme|\bm\.2\b|მყარი დისკ", "pc_components", "storage"),
-    (r"power supply|კვების ბლოკ|\bpsu\b", "pc_components", "psu"),
+    (r"power suppl(?:y|ies)|კვების ბლოკ|\bpsu\b", "pc_components", "psu"),
     (
-        r"pc case|computer case|tower case|\bmidi tower|\bmid tower|full tower|chassis|კორპუს|\bcase\b",
+        (
+            r"pc case|computer case|tower case|\bmidi tower|\bmid tower|full tower|chassis|"
+            r"კორპუს|\bcases?\b"
+        ),
         "pc_components",
         "case",
     ),
@@ -230,21 +450,55 @@ def url_words(url: str) -> str:
 
 
 def map_category(
-    breadcrumbs: list[str], *, name: str, url: str = ""
+    breadcrumbs: list[str],
+    *,
+    name: str,
+    url: str = "",
+    url_rules: dict[str, str] | None = None,
 ) -> tuple[str, str | None] | None:
     """Map a product to (category, subcategory) with the keyword rules.
 
-    Tries, in order: the store's breadcrumb from the deepest level up (deepest is most
-    specific: "PC Hardware > CPU" -> "CPU"), then the product name, then the URL words.
-    Returns None when no rule matches; the pipeline then asks the LLM.
+    Tries, in order:
+      1. the off-topic check on the whole breadcrumb ("Electrical > Lighting > ...") ->
+         out_of_scope;
+      2. the store's breadcrumb from the deepest level up (deepest is most specific:
+         "PC Hardware > CPU" -> "CPU");
+      3. the product name;
+      4. the store's own URL codes (`url_categories` in config/stores.yaml, e.g. chip.ge's
+         "/cab333" is a cable), given as url_rules {path regex: "category[/subcategory]"};
+      5. the words in the URL ("/en/mobile-phones/..." -> a phone).
+    Returns None when nothing matches; the pipeline then tries the LLM's cached answer.
     """
+    if breadcrumbs_out_of_scope(breadcrumbs):
+        return OUT_OF_SCOPE_CATEGORY, None
     for level in reversed(breadcrumbs):
         if hit := classify(level):
             return hit
-    for text in (name, url_words(url) if url else ""):
-        if text and (hit := classify(text)):
-            return hit
+    if name and (hit := classify(name)):
+        return hit
+    if url and url_rules:
+        path = unquote(urlsplit(url).path)
+        for pattern, target in url_rules.items():
+            if re.search(pattern, path, re.IGNORECASE):
+                category, _, subcategory = target.partition("/")
+                return category, subcategory or None
+    if url and (hit := classify(url_words(url))):
+        return hit
     return None
+
+
+def check_category_target(target: str) -> str:
+    """Validate a "category" or "category/subcategory" string against TAXONOMY.
+
+    Used for `url_categories` in config/stores.yaml, so a typo fails when the config is
+    loaded instead of silently creating a category nobody searches. Returns the target.
+    """
+    category, _, subcategory = target.partition("/")
+    if category not in TAXONOMY:
+        raise ValueError(f"unknown category {category!r} (see TAXONOMY in catalog/categories.py)")
+    if subcategory and subcategory not in TAXONOMY[category]:
+        raise ValueError(f"{subcategory!r} is not a subcategory of {category!r}")
+    return target
 
 
 # ===== Scope: what counts as "IT and electronics" =====
@@ -268,6 +522,16 @@ OUT_OF_SCOPE_KA = re.compile(
 )
 
 
+# Store sections that are off-topic for a tech parts finder but harmless in URLs, so they
+# are checked only on a product's breadcrumb (never used to skip URLs during discovery):
+# elshop.ge's lighting, wiring and ventilation sections ("Electrical > Switches and sockets").
+OFF_TOPIC_BREADCRUMB = re.compile(
+    r"\blighting\b|chandelier|luminaire|distribution panels?|switches and sockets|ventilation|"
+    r"განათებ|ლუსტრ",
+    re.IGNORECASE,
+)
+
+
 def url_out_of_scope(url: str) -> bool:
     """True if the URL (or sitemap URL) points into an out-of-scope store section."""
     parts = urlsplit(url)
@@ -278,16 +542,20 @@ def breadcrumbs_out_of_scope(breadcrumbs: list[str]) -> bool:
     """True if the store's category path names an out-of-scope section (English or Georgian)."""
     text = " > ".join(breadcrumbs)
     # Spaces -> hyphens so "Home Appliances" matches the URL-style "home-appliance".
-    return bool(OUT_OF_SCOPE.search(re.sub(r"\s+", "-", text)) or OUT_OF_SCOPE_KA.search(text))
+    return bool(
+        OUT_OF_SCOPE.search(re.sub(r"\s+", "-", text))
+        or OUT_OF_SCOPE_KA.search(text)
+        or OFF_TOPIC_BREADCRUMB.search(text)
+    )
 
 
-def in_scope(category: str, breadcrumbs: list[str], *, mixed_store: bool) -> bool:
-    """Decide whether a scraped product belongs in the catalog.
+def keep_product(category: str, *, mixed_store: bool) -> bool:
+    """Decide whether a scraped product is written to the catalog.
 
-    Products from out-of-scope sections are always dropped. In general stores and
-    marketplaces (`mixed: true`), products that ended up in "other" are dropped too,
-    because most of what such stores sell isn't tech.
+    Specialist stores: always. Off-topic products are kept, marked out_of_scope (hidden
+    from search), so a rule change plus `higgs reclassify` can bring them back without a
+    re-scrape. General stores and marketplaces (`mixed: true`): only products that landed
+    in a real category, because most of what such stores sell isn't tech and would swamp
+    the catalog.
     """
-    if breadcrumbs_out_of_scope(breadcrumbs):
-        return False
-    return not (mixed_store and category == "other")
+    return not (mixed_store and category in ("other", OUT_OF_SCOPE_CATEGORY))

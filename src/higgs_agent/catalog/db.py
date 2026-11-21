@@ -179,10 +179,11 @@ def get_product(conn: sqlite3.Connection, url: str) -> Product | None:
 
 
 def count_products(conn: sqlite3.Connection, store: str | None = None) -> int:
-    """Number of products in the catalog, for one store or in total."""
+    """Number of searchable products (out_of_scope ones not counted), per store or in total."""
+    sql = "SELECT COUNT(*) FROM products WHERE category != 'out_of_scope'"
     if store:
-        return conn.execute("SELECT COUNT(*) FROM products WHERE store = ?", (store,)).fetchone()[0]
-    return conn.execute("SELECT COUNT(*) FROM products").fetchone()[0]
+        return conn.execute(sql + " AND store = ?", (store,)).fetchone()[0]
+    return conn.execute(sql).fetchone()[0]
 
 
 # ===== LLM cache =====

@@ -17,18 +17,18 @@ Which stores the generic scraper handles, and how well. The table below is **gen
 | Store | Status | Discovery | Products | JSON-LD coverage | Notes | Checked (UTC) |
 |---|---|---|---|---|---|---|
 | pcshop.ge | **works** | sitemap | 4081 | 99% | 26 pages waiting for the LLM fallback; 1 out of scope | 2026-11-21 13:42 |
-| ee.ge | not checked yet | - | - | - |  | - |
-| zoommer.ge | not checked yet | - | - | - |  | - |
+| ee.ge | **unreachable** | - | 375 | - | DNS failure: HTTPSConnectionPool(host='ee.ge', port=443): Max retries exceeded with url: /en/computers-and-gaming/samsung-ls24e65udwd-ci-p972 (Caused by NameResolu | 2026-11-21 14:20 |
+| zoommer.ge | **works** | sitemap | 2403 | 100% | 1 fetch errors | 2026-11-21 15:37 |
 | itworks.ge | not checked yet | - | - | - |  | - |
-| gstore.ge | not checked yet | - | - | - |  | - |
-| luckystore.ge | not checked yet | - | - | - |  | - |
+| gstore.ge | **works** | sitemap | 871 | 100% | 1 pages waiting for the LLM fallback; 21 fetch errors | 2026-11-21 13:50 |
+| luckystore.ge | **works** | sitemap | 580 | 99% | 4 pages waiting for the LLM fallback; 67 out of scope | 2026-11-21 13:46 |
 | pclion.ge | not checked yet | - | - | - |  | - |
-| breezy.ge | not checked yet | - | - | - |  | - |
+| breezy.ge | **needs_fallback** | sitemap | 389 | 41% | 568 pages waiting for the LLM fallback; product URLs found by sampling URL patterns | 2026-11-21 13:51 |
 | veli.store | not checked yet | - | - | - |  | - |
-| megatechnica.ge | not checked yet | - | - | - |  | - |
-| elshop.ge | not checked yet | - | - | - |  | - |
-| chip.ge | not checked yet | - | - | - |  | - |
-| comphouse.ge | **works** | sitemap | 6 | 100% | sitemap reading stopped at 2000 URLs (limit) | 2026-11-21 13:34 |
+| megatechnica.ge | **works** | sitemap | 564 | 100% | 2154 out of scope; 2 fetch errors | 2026-11-21 15:40 |
+| elshop.ge | **unreachable** | - | 2003 | - | DNS failure: HTTPSConnectionPool(host='elshop.ge', port=443): Max retries exceeded with url: /en/p/moduluri-kontaktori-ac230v-4no-32a-tengen-tgch1n-3240-73195 (Cau | 2026-11-21 14:20 |
+| chip.ge | **works** | sitemap | 1893 | 89% | 229 pages waiting for the LLM fallback; product URLs found by sampling URL patterns | 2026-11-21 15:29 |
+| comphouse.ge | **unreachable** | - | 1897 | - | DNS failure: HTTPSConnectionPool(host='comphouse.ge', port=443): Max retries exceeded with url: /product/vention-usb-habi/ (Caused by NameResolutionError("HTTPSCon | 2026-11-21 14:20 |
 | dac.ge | not checked yet | - | - | - |  | - |
 | extra.ge | works | - | - | - | marketplace with ~250k products in unfiltered sitemaps; category pages load products with JavaScript, so a tech-only crawl is not possible | - |
 | alta.ge | blocked | - | - | - | Cloudflare bot challenge on every page except robots.txt | - |

@@ -164,42 +164,64 @@ class CategoryGuesses(BaseModel):
 def _classify_prompt() -> str:
     """System prompt listing the taxonomy (built from TAXONOMY, so it never goes stale)."""
     lines = [
-        f"- {cat}: {', '.join(subs) or '(no subcategories)'}" for cat, subs in TAXONOMY.items()
+        f"- {cat}: {', '.join(subs) or '(no subcategories)'}"
+        for cat, subs in TAXONOMY.items()
+        if cat not in ("other", "out_of_scope")
     ]
     return (
         "Put each product into one category of this taxonomy (category: subcategories):\n"
         + "\n".join(lines)
-        + "\nUse 'other' for anything outside it: phones, tablets, TVs, cameras, printers, "
-        "home appliances, toys, phone cases and other accessories."
+        + "\n- out_of_scope: clearly not tech, e.g. lighting, wall sockets, furniture, "
+        "clothing, home appliances, toys, car parts."
+        "\n- other: tech products that fit none of the categories above, or when unsure."
     )
 
 
+def _classify_key(product: Product) -> str:
+    """Cache key of a product's category answer: its name plus the store's breadcrumb."""
+    return f"classify:{_sha1(product.name + '|' + product.specs.get('store_category', ''))}"
+
+
+def cached_categories(
+    conn: sqlite3.Connection, products: list[Product]
+) -> dict[str, tuple[str, str | None]]:
+    """Earlier LLM category answers for these products, from llm_cache.
+
+    Returns {product id: (category, subcategory)} for the products that have one. No LLM
+    call, so the pipeline (also with --no-llm) and `higgs reclassify` use it for free.
+    Answers whose category no longer exists in TAXONOMY are ignored.
+    """
+    answers: dict[str, tuple[str, str | None]] = {}
+    for product in products:
+        if cached := cache_get(conn, _classify_key(product)):
+            category, _, subcategory = cached.partition("/")
+            if category in TAXONOMY:
+                answers[product.id] = (category, subcategory or None)
+    return answers
+
+
 def classify_products(
-    llm: BaseChatModel, conn: sqlite3.Connection, products: list[Product]
+    llm: BaseChatModel,
+    conn: sqlite3.Connection,
+    products: list[Product],
+    *,
+    batch_size: int = CLASSIFY_BATCH_SIZE,
 ) -> dict[str, tuple[str, str | None]]:
     """Categorize products the keyword rules couldn't place.
 
     Returns {product id: (category, subcategory)}. Products are sent in batches of
-    CLASSIFY_BATCH_SIZE (one LLM call per batch); results are cached per product name
-    and store category, so each distinct product is classified once.
+    `batch_size` (one LLM call per batch); results are cached per product name and store
+    category, so each distinct product is classified once.
     Side effects: LLM calls and cache writes.
     """
-    answers: dict[str, tuple[str, str | None]] = {}
-    pending: list[tuple[str, Product]] = []  # (cache key, product) still to classify
-
     # Step 1: answers from the cache.
-    for product in products:
-        key = f"classify:{_sha1(product.name + '|' + product.specs.get('store_category', ''))}"
-        if cached := cache_get(conn, key):
-            category, _, subcategory = cached.partition("/")
-            answers[product.id] = (category, subcategory or None)
-        else:
-            pending.append((key, product))
+    answers = cached_categories(conn, products)
+    pending = [(_classify_key(p), p) for p in products if p.id not in answers]
 
     # Step 2: the rest in batches, one numbered list per call.
     classifier = llm.with_structured_output(CategoryGuesses, method="json_schema")
-    for start in range(0, len(pending), CLASSIFY_BATCH_SIZE):
-        batch = pending[start : start + CLASSIFY_BATCH_SIZE]
+    for start in range(0, len(pending), batch_size):
+        batch = pending[start : start + batch_size]
         listing = "\n".join(
             f"{i}. {p.name} (store category: {p.specs.get('store_category') or 'unknown'})"
             for i, (_, p) in enumerate(batch, start=1)

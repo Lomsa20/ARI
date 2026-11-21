@@ -21,6 +21,10 @@
 #   exclude              regex: extra URL filter for out-of-scope sections of this store
 #   product_url_pattern  regex: only URLs matching it are product pages
 #   start_urls           category pages to crawl when the store has no sitemap
+#   url_categories       for stores whose URLs encode the product type: URL path regex ->
+#                        "category" or "category/subcategory" (keys of TAXONOMY in
+#                        catalog/categories.py; a typo fails at load time). Used only when the
+#                        breadcrumb and name rules find nothing.
 
 stores:
   # --- PC parts and consumer electronics -------------------------------------------------
@@ -37,8 +41,29 @@ stores:
     mixed: true # general store: keep only products in our tech categories
   - domain: megatechnica.ge
     mixed: true # mostly home appliances
-  - domain: elshop.ge
+  - domain: elshop.ge # mostly electrical installation (lighting, breakers): marked out_of_scope
   - domain: chip.ge
+    # chip.ge has no breadcrumbs and names are often bare models ("hoco UA20 Presage"),
+    # but every URL starts with a type code: /cab333 is a cable, /hdd2 a hard drive.
+    # ^ = start of the path, \d = the item number that follows the code.
+    url_categories:
+      '^/cab\d': cables_and_adapters
+      '^/aud\d': audio_and_video # speakers and headphones
+      '^/case\d': phones_and_accessories/phone_case
+      '^/prt\d': phones_and_accessories/screen_protector
+      '^/hold\d': phones_and_accessories/phone_holder
+      '^/tab\d': phones_and_accessories/tablet
+      '^/charg\d': power/charger
+      '^/pwa\d': power
+      '^/input\d': peripherals # styluses, keyboards, mice
+      '^/(?:fl|msd|sd|hdd|ssd)\d': pc_components/storage
+      '^/col\d': pc_components/cooling
+      '^/net\d': networking
+      '^/sec\d': cameras_and_security
+      '^/vr\d': gaming/vr_headset
+      # keychains, glasses, wallets, bike and car accessories, gloves, clothing, toys,
+      # stickers, light bulbs:
+      '^/(?:kch|gls|wlt|bike|car|glv|clth|toy|dcr|lght)\d': out_of_scope
   - domain: comphouse.ge # PC parts (WooCommerce); found by the web-search test on 2026-11-21
 
   # --- Electronic components ------------------------------------------------------------

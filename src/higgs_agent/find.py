@@ -155,22 +155,23 @@ AI_PROMPT = (
 )
 
 
-def make_local_llm() -> BaseChatModel:
+def make_local_llm(num_predict: int = 250) -> BaseChatModel:
     """qwen3:8b in Ollama with thinking switched off (reasoning=False).
 
     Without that, qwen3 writes a long <think> section first, which is slow on a laptop CPU
     and not wanted for a 3-5 sentence summary. temperature=0 keeps the answer repeatable.
+    num_predict caps the answer in tokens: 250 (~3-5 sentences) for --ai, because on a
+    laptop CPU every extra token costs time and a runaway answer would keep the user
+    waiting for minutes; `higgs classify --local` passes more for its JSON lists.
     """
     from langchain_ollama import ChatOllama  # imported here: only needed with --ai
 
-    # num_predict=250 caps the answer (~3-5 sentences); on a laptop CPU every extra token
-    # costs time, and a runaway answer would keep the user waiting for minutes.
     return ChatOllama(
         model=LOCAL_LLM_MODEL,
         base_url=OLLAMA_URL,
         reasoning=False,
         temperature=0,
-        num_predict=250,
+        num_predict=num_predict,
     )
 
 
