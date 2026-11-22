@@ -110,8 +110,16 @@ _RULES: list[tuple[str, str, str | None]] = [
     ),
     # --- Tools ---
     (r"solder|შედუღ|hot air station|\bflux\b|\brosin\b|კანიფოლ", "tools", "soldering"),
-    (r"heat ?shrink|თერმოსაჭიმ|თერმოკემბრიკ", "tools", None),
-    (r"multimeter|მულტიმეტრ|\btester\b|ტესტერ", "tools", "multimeter"),
+    (
+        r"heat ?shrink|თერმოსაჭიმ|თერმოკემბრიკ|drill bit|tweezers|screwdriver|insulat\w* tape|crocodile|\bglue\b",
+        "tools",
+        None,
+    ),
+    (
+        r"multimeter|მულტიმეტრ|\btester\b|ტესტერ|oscilloscope|voltmeter|ammeter|tachometer|caliper",
+        "tools",
+        "multimeter",
+    ),
     (r"breadboard|მაკეტის დაფ|პურის დაფ", "tools", "breadboard"),
     (r"jumper|dupont|ჯამპერ", "tools", "jumper_wires"),
     # --- Development boards ---
@@ -130,7 +138,7 @@ _RULES: list[tuple[str, str, str | None]] = [
     (r"transistor|ტრანზისტ|\bmosfet\b|\bigbt\b", "electronic_components", "transistor"),
     (r"resistor|რეზისტ|potentiometer|პოტენციომეტ|trimpot", "electronic_components", "resistor"),
     (r"capacitor|კონდენსატ", "electronic_components", "capacitor"),
-    (r"\bdiodes?\b|დიოდ|zener|rectifier", "electronic_components", "diode"),
+    (r"\bdiodes?\b|photodiode|დიოდ|zener|rectifier", "electronic_components", "diode"),
     (
         (
             r"\bics?\b|integrated circuit|microchip|მიკროსქემ|\bop-?amp\b|\beeprom\b|"
@@ -142,6 +150,16 @@ _RULES: list[tuple[str, str, str | None]] = [
     (r"\brelays?\b|რელე", "electronic_components", "relay"),
     (r"connector|კონექტორ|terminal block|pin header", "electronic_components", "connector"),
     (r"optocoupler|optoisolator|ოპტრონ", "electronic_components", None),
+    # More component types sold by dac.ge (names start with the part type).
+    (
+        (
+            r"\bfuses?\b|\bcrystal \d|quartz|oscillator|\btriac\b|thyristor|varistor|"
+            r"inductor|\bchoke\b|buzzer|reed switch|\bdip \d|^switch\b|heatsink|\bknob\b|"
+            r"thermostat|\bოპტრონ|დროსელ"
+        ),
+        "electronic_components",
+        None,
+    ),
     # Project boxes for finished circuits ("Enclosure plastic Z40 75-100-175").
     (r"\benclosure|project box", "electronic_components", None),
     # Buttons and switches are components, but the spec has no subcategory for them.

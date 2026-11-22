@@ -67,6 +67,10 @@ def test_deepest_breadcrumb_wins():
         ("Tomtoc Defender A42 Laptop Briefcase 16", ("computers", "laptop_accessory")),
         ("OEM Microsoft Windows 11 Pro 64Bit", ("other", None)),
         ("Transistor BC547 B", ("electronic_components", "transistor")),
+        ("Triac BT-136 600V 4A", ("electronic_components", None)),  # dac.ge component types
+        ("Fuse FUSE 20MM 5.00A", ("electronic_components", None)),
+        ("IR photodiode 585 B FOTO DIOD", ("electronic_components", "diode")),
+        ("Drill bit 98880 MET HSS 8.0MM", ("tools", None)),
         ("Push-button 464 B 250V 16A", ("electronic_components", None)),
     ],
 )
