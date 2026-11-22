@@ -73,6 +73,55 @@ pytest                                            # offline tests (pytest -m liv
 
 Stores are scraped at 1 request per second each (slower if robots.txt asks). Different stores can run in parallel as separate processes.
 
+## Store discovery: the catalog grows on its own
+
+```bash
+higgs discover                 # search for new stores, vet the queue, add and scrape the good ones
+higgs discover --no-scrape     # add them, but leave the first full scrape to the nightly job
+higgs stores candidates        # the queue: domain, status, reason
+higgs stores approve newshop.ge   # approval: manual -> add a store that passed vetting
+```
+
+1. **Discovery:** new `.ge` domains come from web-search results (the queries in `config/discovery.yaml`, when ddgs works) and from the web page's "Know a store we're missing?" box.
+2. **Vetting:** a candidate must pass every check:
+   - robots.txt allows us, and there's no bot challenge (never bypassed);
+   - at least 40 product URLs;
+   - on a 40-page sample: ≥ 80% of pages have product JSON-LD, ≥ 90% of prices are in GEL, ≥ 70% of products are in tech categories, ≤ 20% of fetches fail.
+
+   The thresholds are in `config/discovery.yaml`.
+3. **Onboarding:** passing stores are added to `config/stores.yaml` and fully scraped. With `approval: auto` (default) that happens at once; with `approval: manual` it waits for `higgs stores approve <domain>`. Failures are recorded with the reason.
+
+Every decision is logged in `docs/stores.md` under "Store discovery log".
+
+## Scheduled jobs
+
+| Job | When | Script | What it does |
+|---|---|---|---|
+| Price refresh | every night 02:30 | `deploy/nightly.sh` | fresh re-scrape of every enabled store (parallel, polite), `reclassify`, `classify --local`, `index`, `coverage` |
+| Store discovery | Sundays 01:00 | `deploy/weekly-discover.sh` | `discover`, then `index` |
+
+The two share a lock (`data/jobs.lock`), so they never run at the same time. Both are heavy on the CPU, which is why they run at night.
+
+**systemd (recommended on Ubuntu):** user timers, no root needed.
+
+```bash
+./deploy/install-timers.sh            # install and start both timers
+systemctl --user list-timers 'higgs-*'
+loginctl enable-linger $USER          # optional: also run when you're logged out
+./deploy/install-timers.sh --remove   # uninstall
+```
+
+`Persistent=true`: a job missed while the laptop slept runs after it wakes. Logs go to `data/logs/nightly.log` and `data/logs/discover.log`.
+
+**cron (alternative):** run `crontab -e` and add (with your project path):
+
+```cron
+30 2 * * *  /path/to/AI_Agent/deploy/nightly.sh         >> /path/to/AI_Agent/data/logs/nightly.log 2>&1
+0 1 * * 0   /path/to/AI_Agent/deploy/weekly-discover.sh >> /path/to/AI_Agent/data/logs/discover.log 2>&1
+```
+
+Cron doesn't catch up on jobs missed during sleep.
+
 ## Known limitations
 
 - **Web search is unreliable:** DuckDuckGo rejects ddgs' requests (HTTP 202), Brave rate-limits (429) and Mojeek blocks (403). ddgs's `auto` mode then relies mostly on Yahoo, which answers only part of the time.

@@ -2,7 +2,9 @@
 
 Commands so far (more arrive with later milestones):
   scrape      run the scraping pipeline for all enabled stores, or the ones given with --store
-  stores      print the per-store status table (same table as docs/stores.md)
+  stores      print the per-store status table (same table as docs/stores.md);
+              `stores candidates` lists the discovery queue, `stores approve <domain>` adds one
+  discover    find new stores (web search + the web page's box), vet them, add the good ones
   coverage    write docs/coverage.md (products per category per store)
   reclassify  re-run the category rules over the stored catalog
   classify    let an LLM (local qwen3:8b by default) categorize what is left in "other"
@@ -120,10 +122,74 @@ def scrape(
     typer.echo("docs/stores.md updated")
 
 
-@app.command()
-def stores() -> None:
-    """Print the per-store status table."""
-    typer.echo(status_table(db.connect()))
+# ===== Stores: status table, discovery queue, approval =====
+# `higgs stores` alone prints the table; `higgs stores approve <domain>` etc. are subcommands
+# (invoke_without_command runs the callback when no subcommand is given).
+stores_app = typer.Typer(invoke_without_command=True, no_args_is_help=False)
+app.add_typer(stores_app, name="stores", help="Store status table, discovery queue, approvals")
+
+
+@stores_app.callback()
+def stores(ctx: typer.Context) -> None:
+    """Print the per-store status table (or run a subcommand: approve, candidates)."""
+    if ctx.invoked_subcommand is None:
+        typer.echo(status_table(db.connect()))
+
+
+@stores_app.command("candidates")
+def stores_candidates() -> None:
+    """List the store discovery queue: domain, status, reason."""
+    for c in db.load_candidates(db.connect()):
+        typer.echo(f"{c.domain:28} {c.status:8} {c.source[:30]:30} {c.reason or ''}")
+
+
+@stores_app.command("approve")
+def stores_approve(
+    domain: Annotated[str, typer.Argument(help="A candidate that passed vetting")],
+    scrape: Annotated[
+        bool, typer.Option("--scrape/--no-scrape", help="Scrape it now (else: nightly job)")
+    ] = True,
+) -> None:
+    """Add a vetted candidate to config/stores.yaml (approval: manual) and scrape it."""
+    _setup_logging(verbose=False)
+    from higgs_agent.scrapers.onboarding import approve
+
+    typer.echo(approve(db.connect(), domain.strip().lower().removeprefix("www."), scrape=scrape))
+
+
+@app.command(name="discover")
+def discover_command(
+    search: Annotated[
+        bool, typer.Option("--search/--no-search", help="Look for new stores with web search")
+    ] = True,
+    vet: Annotated[bool, typer.Option("--vet/--no-vet", help="Vet the queued candidates")] = True,
+    scrape: Annotated[
+        bool, typer.Option("--scrape/--no-scrape", help="Scrape added stores now (else: nightly)")
+    ] = True,
+    verbose: bool = False,
+) -> None:
+    """Find, vet and add new stores (config/discovery.yaml); log in docs/stores.md."""
+    _setup_logging(verbose)
+    from higgs_agent.scrapers.onboarding import (
+        discover_candidates,
+        load_settings,
+        process_queue,
+        write_discovery_log,
+    )
+
+    settings, conn = load_settings(), db.connect()
+    if search:
+        run = discover_candidates(conn, settings)
+        typer.echo(
+            f"web search: {len(run.queued)} new candidate(s) {run.queued}; "
+            f"{len(run.failed_queries)} of {len(settings.queries)} queries failed"
+        )
+    if vet:
+        for d in process_queue(conn, settings, scrape=scrape):
+            typer.echo(f"{d.domain:28} {d.status:8} {d.reason}")
+    else:
+        write_discovery_log(conn)
+    typer.echo(f"approval mode: {settings.approval}; log: docs/stores.md (Store discovery log)")
 
 
 @app.command()

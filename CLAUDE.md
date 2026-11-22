@@ -86,6 +86,20 @@ Then the store's status is saved in `store_status`, and `docs/stores.md` is rege
 
 **Store config** (`config/stores.yaml`): `domain` (required), `enabled`, `sitemap` (`auto` or URLs), `notes`, `status` (known status of disabled stores), `delay`, `lang`, `mixed`, `exclude`, `product_url_pattern`, `start_urls`, `url_categories` (URL path regex -> `category[/subcategory]`, validated against TAXONOMY; chip.ge uses it). Store quirks go into these keys, never into per-store code.
 
+**Store discovery** (`scrapers/onboarding.py`, `config/discovery.yaml`; built 2026-11-22):
+- **Discovery:** `higgs discover` queues new `.ge` domains from ddgs results (queries + " site:.ge") and from the web page's suggestion box, skipping known stores and the denylist.
+- **Vetting:** each candidate must pass every conservative check, using the scraper's own code (`check_access`, `discover`, `extract_jsonld`, `map_category`) on a 40-page sample:
+  - robots.txt and no bot challenge;
+  - ≥ 40 product URLs;
+  - JSON-LD ≥ 80%, GEL ≥ 90% (a missing currency doesn't count), tech categories ≥ 70%, fetch errors ≤ 20%.
+- **Onboarding:**
+  - `approval: auto` (default): appended to `stores.yaml` under a marker, the file re-parsed (rolled back on error), and fully scraped (`--no-scrape`: left to the nightly job).
+  - `approval: manual`: status `passed` until `higgs stores approve <domain>`.
+  - Failures keep their reason.
+- **Log:** every decision is in `docs/stores.md` between `discovery-log` markers.
+- **Queue:** the `store_candidates` table (queued / passed / failed / added).
+- **Scheduling:** `deploy/nightly.sh` (02:30: fresh scrape, reclassify, classify --local, index, coverage) and `deploy/weekly-discover.sh` (Sun 01:00). They share `data/jobs.lock`. They're installed as systemd user timers by `deploy/install-timers.sh` (the user decides; don't install them), or via cron (README).
+
 **Re-categorizing without re-scraping** (`scrapers/reclassify.py`):
 - `higgs reclassify`: re-runs the rules over every stored product (breadcrumb rebuilt from `specs["store_category"]`), keeps cached LLM answers, never deletes. Run it after any rule change.
 - `higgs classify --local`: qwen3:8b (thinking off) on what is left in `other`, batches of 20, saved after each batch and cached, so Ctrl+C is safe. Hours on the CPU: run it overnight, never while the user is testing the app, then re-index the changed products.
@@ -229,6 +243,8 @@ langchain, langchain-anthropic, langchain-ollama, requests, lxml, pyyaml, pydant
 | `stores`: print the per-store status table | done (M1) |
 | `find "<request>" [--ai] [--web/--no-web] [--limit N]`: catalog search + web fallback + table (demo; also `./run.sh`) | done |
 | `fixture <product-url>`: save a page as a test fixture (development helper) | done (M1) |
+| `discover [--search/--no-search] [--vet/--no-vet] [--scrape/--no-scrape]`: find, vet, add stores | done |
+| `stores candidates` / `stores approve <domain> [--no-scrape]`: the discovery queue | done |
 | `coverage`: write docs/coverage.md | done |
 | `reclassify`: re-run the category rules over the stored catalog | done |
 | `classify [--local/--cloud] [--limit N]`: LLM categories for what is left in `other` | done |
@@ -263,6 +279,7 @@ src/higgs_agent/
   config.py                  settings, model factory, User-Agent, store list
   catalog/  models.py  categories.py  normalize.py  db.py
   scrapers/ http.py  discover.py  jsonld.py  llm_extract.py  pipeline.py  reclassify.py
+            onboarding.py (store discovery: queue -> vetting -> stores.yaml)
   catalog/coverage.py        docs/coverage.md report
   reports.py                 writes generated tables between markers in docs/*.md
   search/   keyword.py  typos.py  synonyms.py  vectors.py  hybrid.py  web.py
@@ -273,6 +290,8 @@ src/higgs_agent/
   cli.py
 run.sh                       ./run.sh web (web page) or ./run.sh "<request>" [--ai] (CLI)
 config/synonyms.yaml         Georgian <-> English search synonyms (commented)
+config/discovery.yaml        store discovery: approval mode, queries, vetting thresholds, denylist
+deploy/                      nightly.sh, weekly-discover.sh, systemd/ timers, install-timers.sh
 docs/design.md               web page design plan (approved) + screenshot review
 tests/      conftest.py (FakeSession, StubLLM), one test file per module, test_live.py,
             fixtures/<store>/product1.html.gz + .url (real pages)

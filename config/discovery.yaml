@@ -1,0 +1,60 @@
+# Store discovery: how the catalog grows on its own (`higgs discover`,
+# src/higgs_agent/scrapers/onboarding.py).
+#
+# 1. Discovery: new .ge domains come from web-search results (the queries below, via
+#    ddgs, when it works) and from the "Know a store we're missing?" box on the web page.
+#    They wait in a queue (the store_candidates table).
+# 2. Vetting: each candidate must pass EVERY check below on a sample of product pages.
+# 3. Onboarding: a candidate that passes is added to config/stores.yaml and fully scraped,
+#    either at once (approval: auto) or after `higgs stores approve <domain>` (manual).
+# Every decision is logged in docs/stores.md under "Store discovery log".
+
+# auto   = add a store as soon as it passes every check (default)
+# manual = wait for `higgs stores approve <domain>`
+approval: auto
+
+# Web-search queries for finding stores. " site:.ge" is appended to each, because without
+# it the search engines return no Georgian sites. Georgian and English, PC parts and
+# electronic components.
+queries:
+  - "ონლაინ მაღაზია კომპიუტერის ნაწილები"
+  - "ვიდეო ბარათი ყიდვა"
+  - "ლეპტოპი ფასი"
+  - "ელექტრონული კომპონენტები მაღაზია"
+  - "არდუინო ყიდვა"
+  - "computer parts online store"
+  - "buy graphics card Georgia"
+  - "electronic components shop Tbilisi"
+  - "arduino raspberry pi shop"
+  - "gaming peripherals store"
+
+# Vetting thresholds. Conservative on purpose: adding a bad store pollutes search, while
+# missing a good one costs only a later manual check.
+checks:
+  sample_pages: 40          # product pages fetched for the checks (1 request per second)
+  min_product_urls: 40      # fewer product URLs than this: not a store, or too small to matter
+  min_jsonld_share: 0.8     # share of sampled pages with usable JSON-LD (scraping needs 0.5)
+  min_gel_share: 0.9        # share of priced products whose price is in GEL
+  min_in_scope_share: 0.7   # share of products in a tech category (not other / out_of_scope)
+  max_fetch_error_share: 0.2  # share of sampled pages that failed to load
+
+# Domains never queued: not stores (news, government, classifieds, dictionaries) or
+# known to be out of reach. Subdomains count too ("x.gov.ge" matches "gov.ge").
+denylist:
+  - gov.ge
+  - ss.ge
+  - myhome.ge
+  - mymarket.ge
+  - interpressnews.ge
+  - netgazeti.ge
+  - imedi.ge
+  - tabula.ge
+  - on.ge
+  - forbes.ge
+  - ganmarteba.ge
+  - dictionary.ge
+  - techdict.ge
+  - tsu.ge
+  - gtu.ge
+  - ubuy.ge          # international reseller, not a Georgian store (see docs/stores.md)
+  - wildberries.ge   # international marketplace

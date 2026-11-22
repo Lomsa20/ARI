@@ -1,0 +1,12 @@
+# Runs deploy/nightly.sh once (started by higgs-nightly.timer). @ROOT@ is replaced with the
+# project folder by deploy/install-timers.sh.
+[Unit]
+Description=higgs-agent nightly price re-scrape, classification and index refresh
+
+[Service]
+Type=oneshot
+ExecStart=@ROOT@/deploy/nightly.sh
+StandardOutput=append:@ROOT@/data/logs/nightly.log
+StandardError=append:@ROOT@/data/logs/nightly.log
+# Lower priority than anything interactive.
+Nice=10

@@ -1,0 +1,10 @@
+# Runs deploy/weekly-discover.sh once (started by higgs-discover.timer).
+[Unit]
+Description=higgs-agent weekly store discovery
+
+[Service]
+Type=oneshot
+ExecStart=@ROOT@/deploy/weekly-discover.sh
+StandardOutput=append:@ROOT@/data/logs/discover.log
+StandardError=append:@ROOT@/data/logs/discover.log
+Nice=10

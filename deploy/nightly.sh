@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Nightly job (02:30 by the systemd timer or cron line in the README): fresh prices.
+#
+#   1. re-scrape every enabled store, ignoring the page cache (--fresh), so prices and
+#      stock are today's; stores run in parallel, each at its own polite rate
+#   2. re-apply the category rules to the stored catalog
+#   3. let the local qwen3 place what is still in "other" (cached: only new products)
+#   4. refresh the search indexes (only changed products are re-embedded)
+#
+# Heavy on the CPU and on Ollama, which is why it runs at night: searches during this
+# job skip the meaning-based list after 3 s instead of waiting.
+
+set -euo pipefail  # stop on the first error, on unset variables, and on failures in pipes
+cd "$(dirname "$0")/.."  # the project root, wherever the job is started from
+source .venv/bin/activate
+mkdir -p data/logs
+
+# flock: one job at a time. If the weekly discovery is still running, wait for it.
+exec 9> data/jobs.lock
+flock 9
+
+echo "== nightly job started $(date -Is)"
+higgs scrape --no-llm --fresh --workers 8
+higgs reclassify
+higgs classify --local
+higgs index
+higgs coverage
+echo "== nightly job finished $(date -Is)"
