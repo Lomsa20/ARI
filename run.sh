@@ -6,6 +6,7 @@
 #   ./run.sh "RTX 4060 under 1500 GEL"  with a budget (also: "1500 ლარამდე")
 #   ./run.sh "ESP32-WROOM-32" --ai      plus a short recommendation from the local qwen3:8b
 #   ./run.sh "RTX 4060" --no-web        catalog only
+#   ./run.sh web                        the parts finder web page (opens the browser)
 #   ./run.sh --help                     all options
 #
 # Every argument is passed to `higgs find` unchanged.
@@ -23,5 +24,10 @@ fi
 # shellcheck source=/dev/null  # the file only exists after setup, so shellcheck can't read it
 source .venv/bin/activate
 
+# `./run.sh web` starts the web page; anything else is a search for `higgs find`.
 # exec replaces this shell with the command, so its exit code is the script's exit code.
+if [[ "${1:-}" == "web" ]]; then
+    shift
+    exec higgs web "$@"
+fi
 exec higgs find "$@"

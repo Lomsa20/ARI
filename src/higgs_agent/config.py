@@ -75,6 +75,10 @@ WEB_SEARCH_PAGES = 3  # Georgian store pages fetched from the top search results
 EMBED_MODEL = "nomic-embed-text"  # Ollama embedding model; ~20 products/s on a laptop CPU
 SEMANTIC_SEARCH_ENABLED = True  # False = keyword search only (no Ollama needed)
 RRF_K = 60  # reciprocal rank fusion constant (the usual value from the RRF paper)
+# Seconds a search waits for the request's embedding. Ollama answers in ~0.03 s when idle,
+# but queues the request behind a running `higgs index` or `classify --local`; the search
+# then goes on without the meaning-based list instead of stalling.
+SEMANTIC_TIMEOUT_S = 3.0
 TYPO_MIN_SCORE = 80  # rapidfuzz ratio (0-100) a correction must reach: "arduno"/"arduino" = 92
 
 LOCAL_LLM_MODEL = "qwen3:8b"

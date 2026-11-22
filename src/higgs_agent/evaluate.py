@@ -4,6 +4,8 @@ Each query names what a good answer contains. The query counts as a hit when one
 the first `top_k` (default 5) products meets every expectation:
   expect_category  "category" or "category/subcategory" the product must be filed in
   expect_name      regex the product name must match (case-insensitive)
+  expect_good      true: the answer must be real matches, not a relaxed one ("closest",
+                   "over budget"); used for the web page's example chips
 Also checked: budget violations (a product above the request's budget shown as a good
 match) and empty answers (the brief: "never an empty page").
 
@@ -65,6 +67,7 @@ def run_eval(
     for entry in entries:
         top_k = entry.get("top_k", 5)
         answer = hybrid_search(conn, entry["query"], limit=top_k, vectors=vectors)
+        good_enough = answer.good or not entry.get("expect_good")
         rank = next(
             (
                 i
@@ -73,6 +76,8 @@ def run_eval(
             ),
             None,
         )
+        if not good_enough:
+            rank = None  # a relaxed answer doesn't count for a chip
         budget = answer.parsed.max_price
         violations = (
             sum(1 for p in answer.products if p.price_gel is None or p.price_gel > budget)

@@ -20,6 +20,9 @@ dependencies = [
     # Search (search/hybrid.py)
     "rapidfuzz>=3.9",            # typo tolerance: closest catalog word ("arduno" -> "arduino")
     "chromadb>=1.0",             # vector index for meaning-based search (data/chroma)
+    # Web page (part C)
+    "fastapi>=0.115",            # the parts finder API + static page (web/app.py)
+    "uvicorn>=0.30",             # the server that runs it (`higgs web`)
     # Data and config
     "pydantic>=2.6",
     "python-dotenv>=1.0",

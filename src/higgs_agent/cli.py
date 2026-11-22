@@ -8,6 +8,7 @@ Commands so far (more arrive with later milestones):
   classify    let an LLM (local qwen3:8b by default) categorize what is left in "other"
   index       build/refresh the trigram and vector (Chroma) search indexes
   eval        run eval/queries.yaml through the search and report the hit rate
+  web         start the parts finder web page (FastAPI, http://127.0.0.1:8765)
   find        search the catalog for a request, fall back to the web, show a table (demo)
   fixture     save a product page as a regression-test fixture (development helper)
 
@@ -214,6 +215,20 @@ def eval_command(
     RESULTS_FILE.write_text("# Search evaluation\n\n" + text + "\n", encoding="utf-8")
     typer.echo(text)
     typer.echo(f"\nsaved to {RESULTS_FILE.relative_to(ROOT)}")
+
+
+@app.command()
+def web(
+    port: Annotated[int, typer.Option(help="Port on this computer")] = 8765,
+    open_browser: Annotated[
+        bool, typer.Option("--open/--no-open", help="Open the page in the browser")
+    ] = True,
+) -> None:
+    """Start the parts finder web page (http://127.0.0.1:8765) and open it in the browser."""
+    _setup_logging(verbose=False, quiet_console=True)
+    from higgs_agent.web.app import serve  # FastAPI is only imported for this command
+
+    serve(port=port, open_browser=open_browser)
 
 
 @app.command()

@@ -6,6 +6,8 @@
 #                    shows the hit rate per type
 #   expect_category  "category" or "category/subcategory" a good result is filed in
 #   expect_name      optional regex a good result's name must match (case-insensitive)
+#   expect_good      true: only real matches count, not a relaxed answer ("closest
+#                    products", "nothing under X GEL"); set for the example chips
 #   top_k            how many results to check (default 5)
 # A query is a hit when a product in the top_k meets every expectation.
 
@@ -123,3 +125,41 @@
 - query: "DHT11"
   type: exact
   expect_name: "dht11"
+
+# --- The web page's example chips (web/app.py EXAMPLES): each must give real matches ---
+- query: "Arduino Uno"
+  type: chip
+  expect_good: true
+  expect_category: dev_boards/arduino
+  expect_name: "uno"
+- query: "RTX 5060 under 2000 GEL"
+  type: chip
+  expect_good: true
+  expect_category: pc_components/gpu
+  expect_name: "rtx ?5060"
+- query: "ვიდეო ბარათი 2000 ლარამდე"
+  type: chip
+  expect_good: true
+  expect_category: pc_components/gpu
+- query: "HDMI კაბელი"
+  type: chip
+  expect_good: true
+  expect_category: cables_and_adapters
+  expect_name: "hdmi"
+- query: "BC547 transistor"
+  type: chip
+  expect_good: true
+  expect_category: electronic_components/transistor
+  expect_name: "bc547"
+- query: "უსადენო მაუსი"
+  type: chip
+  expect_good: true
+  expect_category: peripherals/mouse
+- query: "27 inch monitor under 600 GEL"
+  type: chip
+  expect_good: true
+  expect_category: peripherals/monitor
+- query: "ESP32"
+  type: chip
+  expect_good: true
+  expect_name: "esp-?32"

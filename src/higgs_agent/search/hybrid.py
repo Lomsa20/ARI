@@ -38,12 +38,14 @@ from __future__ import annotations
 import logging
 import sqlite3
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
 from dataclasses import dataclass, field, replace
 from typing import Literal, Protocol
 
 from higgs_agent.catalog.db import row_to_product
 from higgs_agent.catalog.models import Product
-from higgs_agent.config import RRF_K
+from higgs_agent.config import RRF_K, SEMANTIC_TIMEOUT_S
 from higgs_agent.search.keyword import (
     Filters,
     ParsedRequest,
@@ -137,13 +139,20 @@ def meaning_matches(
 ) -> list[Product]:
     """Products whose embeddings are nearest to the request's, filtered, nearest first.
 
-    Returns [] when there is no index or Ollama isn't running: meaning-based matches are
-    a bonus, never a requirement. Side effect: one embedding call.
+    Returns [] when there is no index, Ollama isn't running, or the embedding takes longer
+    than SEMANTIC_TIMEOUT_S (Ollama busy with indexing): meaning-based matches are a bonus,
+    never a requirement. Side effect: one embedding call.
     """
     if vectors is None or not text.strip():
         return []
+    # The call runs in a worker thread so we can stop waiting for it; a late answer is
+    # simply dropped when it arrives.
+    future = _EMBED_POOL.submit(vectors.search, text, limit * 3)  # extra: filters remove some
     try:
-        ids = vectors.search(text, k=limit * 3)  # extra, because filters remove some
+        ids = future.result(timeout=SEMANTIC_TIMEOUT_S)
+    except FutureTimeout:
+        log.warning("meaning-based search skipped: no embedding within %s s", SEMANTIC_TIMEOUT_S)
+        return []
     except Exception as e:  # noqa: BLE001 - e.g. Ollama not running: keyword search goes on
         log.warning("meaning-based search unavailable: %s", e)
         return []
@@ -156,6 +165,11 @@ def meaning_matches(
     ).fetchall()
     by_id = {r["id"]: row_to_product(r) for r in rows}
     return [by_id[i] for i in ids if i in by_id][:limit]
+
+
+# Threads for embedding calls (see meaning_matches). Two: a slow call that was given up on
+# may still be running while the next search starts.
+_EMBED_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="embed")
 
 
 # ===== Ranking =====

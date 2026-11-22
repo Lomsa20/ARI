@@ -19,7 +19,9 @@ A course project (Higgs AI agent course): a shopping agent for Georgian online t
 - The User-Agent contact address comes only from `HIGGS_CONTACT` in `.env`. Never write an address into code or config.
 - **Tests never use the network** in the default run: HTTP, web search (ddgs) and LLM calls are faked (`tests/conftest.py`, `tests/test_web_search.py`). Live tests carry `@pytest.mark.live` and run only with `pytest -m live`.
 - Never bypass bot protection: such stores are recorded as `blocked`.
-- **LLM calls:** don't make live Anthropic calls until the user confirms the key works (as of 2026-11-20 it was rejected with 401). `higgs find --ai` uses the local `qwen3:8b`, which the user pulls themselves (`ollama pull qwen3:8b`); don't pull it. `nomic-embed-text` may be pulled at M2.
+- **LLM calls:** don't make live Anthropic calls until the user confirms the key works (as of 2026-11-20 it was rejected with 401). `higgs find --ai` and the web page use the local `qwen3:8b` (pulled by the user). `nomic-embed-text` is pulled (2026-11-21).
+- **Heavy jobs** (`higgs classify --local`, a full re-index, full re-scrapes) never run while the user might be testing the app: they hog the CPU and Ollama. The user runs `higgs classify --local && higgs index` overnight.
+- **Example chips** on the web page (`web/app.py` EXAMPLES) must return real matches: each is in `eval/queries.yaml` as type `chip` with `expect_good: true`, and a test checks the lists match.
 - **Commits:** commit after every step that works, on the `find-demo` branch; never commit `data/`, `.env` or `.env.example`.
 
 ## Architecture
@@ -119,38 +121,61 @@ Then the store's status is saved in `store_status`, and `docs/stores.md` is rege
 - `llm_cache`
 - `store_status`
 
-## Demo: `higgs find` (`find.py`, `search/keyword.py`, `search/web.py`; built 2026-11-21)
+## Search (`src/higgs_agent/search/`; built 2026-11-21/22)
 
-A deterministic stand-in for the M3 agent: no LLM decides anything.
+`hybrid.hybrid_search()` is used by `higgs find`, the web page and `higgs eval`. Steps:
 
-1. **Catalog** (`search/keyword.py`):
-   - `parse_request()` takes out a budget (English "under/max/up to N GEL", Georgian "N ლარამდე", "მაქსიმუმ N"; "up to 32GB" is not a budget), keywords (stopwords and single letters dropped) and part numbers.
-   - `search_catalog()` returns exact part-number matches first, then products containing **every** keyword (FTS5 AND, prefix terms, Georgian endings stripped, BM25 with column weights name 10 / brand 5 / part numbers 5 / specs 1).
-   - Out-of-stock products are excluded; with a budget, so are unknown prices.
-   - Near misses (all keywords but one) only for requests with 3+ keywords.
-2. **Web fallback** (`search/web.py`), only when the catalog has no good match and `WEB_SEARCH_ENABLED` (default on; `--no-web`):
-   - ddgs `backend="auto"` with `" site:.ge"` appended (without it, engines returned no Georgian sites).
-   - Keeps `.ge` domains plus domains in `config/stores.yaml`, skips blocked stores, one page per store.
-   - Fetches the top `WEB_SEARCH_PAGES` (3) with PoliteClient (1 attempt, 10 s) and reads them with `extract_jsonld`; products get `source="web"`.
-   - The budget phrase is left out of the web query and applied to the web products instead.
-   - Hard `WEB_SEARCH_TIMEOUT_S` (20 s) via a worker thread. Any failure raises `WebSearchUnavailable` -> the CLI prints "web search unavailable (reason)" and shows near misses or nothing.
-3. **Table:** name, price (GEL), store, in stock, URL, source (catalog/web). Unknown values print as `?`.
-4. **`--ai`:** one `ChatOllama(model="qwen3:8b", reasoning=False, temperature=0)` call. The prompt lists exactly the table's products and forbids anything else. Any failure prints "AI recommendation unavailable (...)" after the table.
+1. **Parse** (`keyword.parse_request`):
+   - Budget: English "under/max/up to N GEL", Georgian "N ლარამდე" / "მაქსიმუმ N"; "up to 32GB" is not a budget. Code, never an LLM.
+   - Keywords (stopwords and single letters dropped), part numbers, and "cheap" (sort by price).
+   - **Context words:** words after "for" and Georgian words ending in -თვის ("SSD for a laptop") rank but aren't required.
+2. **Typos** (`typos.py`):
+   - Vocabulary: catalog names, brands and breadcrumbs, plus the synonym terms.
+   - An unknown word, or one only 1–2 products contain when a 10× more common similar word exists ("Cabel"), is corrected with rapidfuzz ratio ≥ 80. This also gives "did you mean".
+3. **Concepts** (`keyword.build_concepts`, `synonyms.py`):
+   - One per thing the product must match, with alternatives: "rtx4060" ↔ "rtx 4060".
+   - Synonym groups from `config/synonyms.yaml` (Georgian ↔ English, each optionally tied to a category: "ვიდეო ბარათი" = GPU = pc_components/gpu).
+   - A category concept also matches products filed in that category.
+4. **Lists:**
+   - exact part numbers (always first);
+   - `concept_matches` (FTS5 BM25, column weights name 10 / brand 5 / part numbers 5 / specs 1);
+   - the trigram substring index (`products_trigram`);
+   - meaning: Chroma at `data/chroma` with `nomic-embed-text`, using the `search_document:` / `search_query:` prefixes. It gets a 3 s budget (`SEMANTIC_TIMEOUT_S`): Ollama queues behind indexing.
+5. **Rank good matches:**
+   - Tiers first: matches the context, then filed in the wanted synonym category.
+   - Then RRF (k = 60) over the lists, or price for "cheap".
+6. **No good match: relax and say so** (`kind`): over_budget (price range dropped), outside_filters, out_of_stock, closest (all-but-one, any word, substring or meaning), none.
 
-`run.sh` activates `.venv` and runs `higgs find "$@"`.
+Out-of-stock products are hidden by default, unknown prices are hidden when a price limit is set, and `out_of_scope` products are never shown.
 
-**ddgs diagnosis (2026-11-21, ddgs 9.16.1, the newest release):**
-- DuckDuckGo answers ddgs' requests with HTTP 202 (its anti-bot response), while a plain request from the same machine gets results. Not fixable on our side; don't work around it.
-- Brave answers 429 and Mojeek 403. Bing, Google and Yandex are disabled in this ddgs version.
+`higgs index`: trigram backfill plus Chroma refresh, re-embedding only products whose text (name, brand, category, breadcrumb, specs; not the price) changed. `higgs eval` runs `eval/queries.yaml` (misspelled, code, vague, georgian, budget, exact, chip) and writes `eval/results.md`.
+
+## `higgs find` (`find.py`) and the web page (`web/app.py`, `web/static/`)
+
+**`find`:**
+- Runs `hybrid_search`. With no good match, it tries the web fallback, then shows the relaxed answer.
+- Prints a table: name, price, store, in stock, URL, source. `--ai` adds one qwen3 call (thinking off, temperature 0) grounded in the table.
+
+**Web fallback** (`search/web.py`):
+- ddgs `backend="auto"` with `" site:.ge"` appended.
+- Keeps `.ge` and configured domains, skips blocked stores, one page per store, and reads the top 3 pages with `extract_jsonld`, marking them `source="web"`.
+- The budget is applied afterwards. There's a 20 s hard timeout, and any failure becomes `WebSearchUnavailable`.
+
+**ddgs diagnosis (2026-11-21, ddgs 9.16.1):**
+- DuckDuckGo answers ddgs with HTTP 202 (anti-bot), Brave with 429 and Mojeek with 403. Not fixable on our side.
 - Yahoo, and sometimes Startpage, work, so `auto` succeeds only part of the time.
 
-## Search (M2, `src/higgs_agent/search/`, planned)
-
-- **Keyword:** FTS5 BM25 over name, brand, part numbers and specs: done in `search/keyword.py` (see the `find` section); `hybrid.py` will reuse it.
-- **Semantic:** Chroma at `data/chroma`, with `nomic-embed-text` via Ollama embedding name + brand + category + key specs. Use the `search_document:` / `search_query:` prefixes; re-embed only changed products.
-- **Fusion:** reciprocal rank fusion with k = 60.
-- **Part-number routing:** if `normalize.query_part_numbers()` finds a code, run an exact match on `part_numbers_normalized` first; exact hits rank above everything. Embeddings must not decide part-number matches.
-- **Filters:** `price_gel <= budget` when a budget is given (unknown prices excluded), `in_stock` is not false, category when known. `top_k` = 20.
+**Web page** (`./run.sh web` = `higgs web`; FastAPI on 127.0.0.1:8765; plain HTML/CSS/JS, no build step; design in `docs/design.md`):
+- `GET /api/search`: grouped cards. Same `group_key`, one row per store; a store's variants get their own cards; the cheapest row is highlighted.
+- `GET /api/stream` (server-sent events):
+  - `web_start`/`web` only when the catalog has no good match;
+  - then `ai_start` (card ids in the AI's numbering), `ai_token`…, `ai_done`/`ai_error`, `done`.
+  - The model streams with `astream`, and a disconnect (a new search) stops it.
+- `GET /api/meta`: filter options and the example chips.
+- `POST /api/suggest-store`: queues a domain in `store_candidates`.
+- The AI may cite only "[n]" from its list; the page drops other citations and renders all text with `textContent`.
+- Fonts (Noto Sans and Noto Sans Georgian, OFL) are bundled in `static/fonts/`.
+- `serve()` warms up Chroma and the vocabulary before listening.
 
 ## Agent graph (M3, `src/higgs_agent/agent/`, planned)
 
@@ -191,7 +216,7 @@ The models come from `config["configurable"]["llm"]`, so tests can pass a stub; 
 
 ## Dependencies
 
-langchain, langchain-anthropic, langchain-ollama, requests, lxml, pyyaml, pydantic, python-dotenv, ddgs (web search, no API key; replaces Tavily); dev: pytest, ruff. langgraph, langchain-chroma and chromadb are added at M2/M3. Beyond the spec's list:
+langchain, langchain-anthropic, langchain-ollama, requests, lxml, pyyaml, pydantic, python-dotenv, ddgs (web search, no API key; replaces Tavily), rapidfuzz (typos), chromadb (vectors; used directly, without langchain-chroma), fastapi + uvicorn (web page); dev: pytest, ruff. langgraph is added at M3. Beyond the spec's list:
 
 - **protego** (robots.txt): Python's `urllib.robotparser` ignores Google-style wildcards, so it would allow URLs that pcshop.ge forbids with `Disallow: /*?`.
 - **typer** (CLI): readable commands and `--help` with little code; it was already in use and works.
@@ -207,10 +232,11 @@ langchain, langchain-anthropic, langchain-ollama, requests, lxml, pyyaml, pydant
 | `coverage`: write docs/coverage.md | done |
 | `reclassify`: re-run the category rules over the stored catalog | done |
 | `classify [--local/--cloud] [--limit N]`: LLM categories for what is left in `other` | done |
-| `index`: build/refresh FTS5 + Chroma | M2 |
+| `index`: trigram backfill + Chroma refresh (only changed products) | done |
+| `web [--port N] [--open/--no-open]`: the parts finder web page (also `./run.sh web`) | done |
 | `ask "<request>"`: one-shot recommendation | M3 |
 | `chat`: multi-turn chat with memory; `/new` starts a new thread | M3 |
-| `eval`: run `eval/queries.yaml` and print the metrics | M5 |
+| `eval [--semantic/--no-semantic]`: run `eval/queries.yaml`, write `eval/results.md` | done (search); agent metrics at M5 |
 
 ## Code comments (rules from the spec; follow in every file)
 
@@ -239,14 +265,18 @@ src/higgs_agent/
   scrapers/ http.py  discover.py  jsonld.py  llm_extract.py  pipeline.py  reclassify.py
   catalog/coverage.py        docs/coverage.md report
   reports.py                 writes generated tables between markers in docs/*.md
-  search/   keyword.py  web.py   (M2: embeddings.py  index.py  hybrid.py)
-  find.py                    `higgs find`: catalog -> web fallback -> table -> optional --ai
+  search/   keyword.py  typos.py  synonyms.py  vectors.py  hybrid.py  web.py
+  find.py                    `higgs find`: hybrid search -> web fallback -> table -> optional --ai
+  evaluate.py                `higgs eval`
+  web/      app.py  static/ (index.html  app.css  app.js  fonts/)
   agent/    (M3) models.py  state.py  nodes.py  router.py  web_search.py  prompts.py  graph.py
   cli.py
-run.sh                       demo launcher: ./run.sh "RTX 4060" --ai
+run.sh                       ./run.sh web (web page) or ./run.sh "<request>" [--ai] (CLI)
+config/synonyms.yaml         Georgian <-> English search synonyms (commented)
+docs/design.md               web page design plan (approved) + screenshot review
 tests/      conftest.py (FakeSession, StubLLM), one test file per module, test_live.py,
             fixtures/<store>/product1.html.gz + .url (real pages)
-eval/queries.yaml            (M5)
+eval/queries.yaml            search eval queries (+ results.md written by `higgs eval`)
 data/                        gitignored: catalog.db, raw/, chroma/, logs/
 ```
 
@@ -255,7 +285,7 @@ data/                        gitignored: catalog.db, raw/, chroma/, logs/
 | Milestone | Done when | Status |
 |---|---|---|
 | M1 Generic scraper on pcshop.ge | `scrape --store pcshop.ge` fills the catalog, tests pass, `docs/stores.md` lists pcshop.ge | done, except the live LLM-fallback test, which waits for the API key |
-| M2 Search | `index` builds both indexes, exact part numbers rank first, fusion tests pass | next |
+| M2 Search | `index` builds both indexes, exact part numbers rank first, fusion tests pass | done (hybrid search, eval) |
 | M3 LangGraph agent | `ask` returns grounded picks (fixture and real catalog); `chat` handles "anything cheaper?" | |
 | M4 Coverage | ee.ge, zoommer.ge and a component shop reported; web_search works | |
 | M5 Evaluation and demo | `eval` meets targets (0 hallucinated URLs, 0 budget violations, top-3 hit rate ≥ 0.8); README | |

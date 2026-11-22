@@ -1,0 +1,137 @@
+<!doctype html>
+<!--
+  The parts finder page (part C). Plain HTML; app.js fills in the results and switches the
+  language (every element with data-i18n gets its text from the TEXT table in app.js).
+  Served by src/higgs_agent/web/app.py; no build step, no files from the internet.
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Parts finder</title>
+  <meta name="color-scheme" content="light dark">
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#results" data-i18n="skip">Skip to results</a>
+
+  <!-- ===== Search header: the one bold (sky blue) element ===== -->
+  <header class="site-header">
+    <div class="header-inner">
+      <div class="header-top">
+        <h1 class="title" data-i18n="title">Parts finder</h1>
+        <div class="lang-switch" role="group" aria-label="Language">
+          <button type="button" data-lang="ka" aria-pressed="false">ქა</button>
+          <button type="button" data-lang="en" aria-pressed="true">EN</button>
+        </div>
+      </div>
+      <form class="search-form" id="search-form" role="search">
+        <label for="q" class="visually-hidden" data-i18n="searchLabel">What do you need?</label>
+        <input id="q" name="q" type="search" autocomplete="off" spellcheck="false"
+               data-i18n-placeholder="placeholder" placeholder="RTX 4060, Arduino Uno, ვიდეო ბარათი, BC547">
+        <button type="submit" class="search-button" data-i18n="search">Search</button>
+      </form>
+      <div class="chips" aria-labelledby="chips-label">
+        <span id="chips-label" class="chips-label" data-i18n="try">Try</span>
+        <div class="chip-list" id="chips"></div>
+      </div>
+    </div>
+  </header>
+
+  <div class="layout">
+    <!-- ===== Filters (a panel behind a button on phones) ===== -->
+    <aside class="sidebar">
+      <button type="button" class="filters-toggle" id="filters-toggle" aria-expanded="false"
+              aria-controls="filters" data-i18n="filters">Filters</button>
+      <form class="filters" id="filters" aria-labelledby="filters-title">
+        <h2 id="filters-title" class="panel-title" data-i18n="filters">Filters</h2>
+
+        <fieldset>
+          <legend data-i18n="category">Category</legend>
+          <div id="category-options" class="options"></div>
+        </fieldset>
+
+        <fieldset>
+          <legend data-i18n="priceRange">Price, GEL</legend>
+          <div class="price-range">
+            <label><span class="visually-hidden" data-i18n="minPrice">Lowest price</span>
+              <input type="number" id="min-price" min="0" step="1" inputmode="numeric"
+                     data-i18n-placeholder="from" placeholder="from"></label>
+            <label><span class="visually-hidden" data-i18n="maxPrice">Highest price</span>
+              <input type="number" id="max-price" min="0" step="1" inputmode="numeric"
+                     data-i18n-placeholder="to" placeholder="to"></label>
+          </div>
+        </fieldset>
+
+        <label class="check"><input type="checkbox" id="in-stock" checked>
+          <span data-i18n="inStockOnly">In stock only</span></label>
+
+        <fieldset>
+          <legend data-i18n="store">Store</legend>
+          <div id="store-options" class="options"></div>
+        </fieldset>
+
+        <button type="button" class="link-button" id="clear-filters" data-i18n="clearFilters">Clear filters</button>
+      </form>
+
+      <!-- ===== "Know a store we're missing?" -> store discovery queue ===== -->
+      <form class="suggest" id="suggest-form" aria-labelledby="suggest-title">
+        <h2 id="suggest-title" class="panel-title" data-i18n="suggestTitle">Know a store we're missing?</h2>
+        <p class="muted" data-i18n="suggestHelp">Tell us its website. We check that it allows automated access and lists prices in GEL before adding it.</p>
+        <label for="suggest-domain" class="visually-hidden" data-i18n="suggestLabel">Store website</label>
+        <div class="suggest-row">
+          <input id="suggest-domain" type="text" placeholder="newshop.ge" autocomplete="off" spellcheck="false">
+          <button type="submit" class="secondary-button" data-i18n="suggest">Suggest</button>
+        </div>
+        <p class="suggest-status" id="suggest-status" aria-live="polite"></p>
+      </form>
+    </aside>
+
+    <!-- ===== Results ===== -->
+    <main id="results" class="results" tabindex="-1">
+      <div class="results-bar">
+        <p class="did-you-mean" id="did-you-mean" hidden></p>
+        <p class="result-count" id="result-count" aria-live="polite"></p>
+        <label class="sort"><span data-i18n="sortBy">Sort by</span>
+          <select id="sort">
+            <option value="relevance" data-i18n="relevance">Relevance</option>
+            <option value="price" data-i18n="priceLowHigh">Price, low to high</option>
+          </select>
+        </label>
+      </div>
+      <p class="message" id="message" hidden></p>
+
+      <!-- AI pick: above the results; keeps its height while writing; can be collapsed -->
+      <section class="ai-panel" id="ai-panel" aria-labelledby="ai-title" hidden>
+        <div class="ai-head">
+          <h2 id="ai-title" class="panel-title"><span data-i18n="aiTitle">AI pick</span>
+            <span class="muted ai-sub" data-i18n="aiSub">qwen3, running on this computer</span></h2>
+          <button type="button" class="link-button" id="ai-toggle" aria-expanded="true"
+                  aria-controls="ai-body" data-i18n="hide">Hide</button>
+        </div>
+        <div class="ai-body" id="ai-body">
+          <div class="ai-progress" id="ai-progress">
+            <div class="progress-track" aria-hidden="true"><div class="progress-bar"></div></div>
+            <p class="muted" id="ai-status" aria-live="polite"></p>
+          </div>
+          <p class="ai-text" id="ai-text" aria-live="polite"></p>
+        </div>
+      </section>
+
+      <div id="cards" class="cards"></div>
+      <div id="empty" class="empty" hidden></div>
+
+      <section id="web-section" class="web-section" aria-labelledby="web-title" hidden>
+        <h2 id="web-title" class="section-title" data-i18n="fromWeb">From the web (not verified)</h2>
+        <p class="muted" id="web-status" aria-live="polite"></p>
+        <div id="web-cards" class="cards"></div>
+      </section>
+    </main>
+  </div>
+
+  <footer class="site-footer">
+    <p class="muted" data-i18n="footer">Prices come from the stores' pages; each shows when it was checked. Always confirm on the store's site before buying.</p>
+  </footer>
+</body>
+</html>

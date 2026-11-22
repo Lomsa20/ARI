@@ -1,0 +1,585 @@
+/*
+  Parts finder page logic (part C). Plain JavaScript, no build step.
+
+  Flow for one search:
+    1. GET /api/search      catalog results, shown at once (grouped cards)
+    2. GET /api/stream      server-sent events: web results (only when the catalog had no
+                            good match), then the local AI's recommendation token by token
+  A new search closes the previous stream, which also stops the model on the server.
+
+  Safety: every text from the server (product names, store data, the AI's answer) is put
+  into the page with textContent, never innerHTML, so it can't inject markup. The AI may
+  only cite products as "[n]"; citations outside the list it was given are dropped.
+
+  Pipeline position: scrape -> catalog -> search -> [user interface]. Served by
+  src/higgs_agent/web/app.py.
+*/
+"use strict";
+
+// ===== Texts in both languages =====
+const TEXT = {
+  en: {
+    title: "Parts finder", skip: "Skip to results", searchLabel: "What do you need?",
+    placeholder: "RTX 4060, Arduino Uno, ვიდეო ბარათი, BC547", search: "Search", try: "Try",
+    filters: "Filters", category: "Category", all: "All", priceRange: "Price, GEL",
+    minPrice: "Lowest price", maxPrice: "Highest price", from: "from", to: "to",
+    inStockOnly: "In stock only", store: "Store", clearFilters: "Clear filters",
+    suggestTitle: "Know a store we're missing?",
+    suggestHelp: "Tell us its website. We check that it allows automated access and lists prices in GEL before adding it.",
+    suggestLabel: "Store website", suggest: "Suggest",
+    sortBy: "Sort by", relevance: "Relevance", priceLowHigh: "Price, low to high",
+    aiTitle: "AI pick", aiSub: "qwen3, running on this computer", hide: "Hide", show: "Show",
+    fromWeb: "From the web (not verified)",
+    footer: "Prices come from the stores' pages; each shows when it was checked. Always confirm on the store's site before buying.",
+    products: (n) => (n === 1 ? "1 product" : `${n} products`),
+    searching: "Searching…",
+    didYouMean: "Did you mean",
+    over_budget: (p) => `Nothing under ${money(p.max)}. The cheapest matches cost from ${money(p.cheapest)}.`,
+    outside_filters: "Nothing in the chosen categories or stores. These are from the others.",
+    out_of_stock: "Only out-of-stock matches were found.",
+    closest: "No exact match. These are the closest products.",
+    none: (q) => (q ? `Nothing found for “${q}”.` : "Nothing found with these filters."),
+    tips: ["Use fewer or shorter words.", "Check the spelling or try the model number.", "Remove the price limit or other filters.", "Or browse a category:"],
+    serverDown: "The server isn't answering. Is ./run.sh web still running?",
+    inStock: "in stock", outOfStock: "out of stock", stockUnknown: "stock unknown",
+    cheapest: "cheapest", aiPickBadge: "AI pick",
+    checked: (d) => `Prices checked ${d}`, checkedRange: (a, b) => `Prices checked between ${a} and ${b}`,
+    checkedNow: "Checked just now on the store's page",
+    categoryLine: (sub, cat) => (sub ? `${sub} in ${cat}` : cat),
+    writing: (s) => `Writing… ${s} s (usually about a minute on this computer)`,
+    webSearching: "Searching Georgian stores on the web…",
+    webUnavailable: (r) => `Web search unavailable (${r}).`,
+    aiUnavailable: "AI pick unavailable. Start Ollama (ollama serve) and check that qwen3:8b is pulled.",
+    suggestStatus: {
+      queued: (d) => `Thanks! ${d} is queued. We check robots.txt, bot protection and product data before adding it.`,
+      known: (d) => `${d} is already in our store list.`,
+      already_queued: (d) => `${d} is already waiting to be checked.`,
+      invalid: () => "That doesn't look like a website address. Example: newshop.ge",
+      error: () => "Couldn't send it. Is the server still running?",
+    },
+  },
+  ka: {
+    title: "ნაწილების მძებნელი", skip: "შედეგებზე გადასვლა", searchLabel: "რას ეძებთ?",
+    placeholder: "RTX 4060, Arduino Uno, ვიდეო ბარათი, BC547", search: "ძიება", try: "სცადეთ",
+    filters: "ფილტრები", category: "კატეგორია", all: "ყველა", priceRange: "ფასი, ლარი",
+    minPrice: "მინიმალური ფასი", maxPrice: "მაქსიმალური ფასი", from: "დან", to: "მდე",
+    inStockOnly: "მხოლოდ მარაგში", store: "მაღაზია", clearFilters: "ფილტრების გასუფთავება",
+    suggestTitle: "იცით მაღაზია, რომელიც აქ არ არის?",
+    suggestHelp: "მოგვწერეთ მისი ვებგვერდი. დამატებამდე ვამოწმებთ, რომ ავტომატურ წვდომას იძლევა და ფასები ლარშია.",
+    suggestLabel: "მაღაზიის ვებგვერდი", suggest: "გაგზავნა",
+    sortBy: "დალაგება", relevance: "შესაბამისობით", priceLowHigh: "ფასით, ზრდადობით",
+    aiTitle: "AI რჩევა", aiSub: "qwen3, ამ კომპიუტერზე", hide: "დამალვა", show: "ჩვენება",
+    fromWeb: "ინტერნეტიდან (გადაუმოწმებელი)",
+    footer: "ფასები მაღაზიების გვერდებიდანაა; თითოეულთან წერია, როდის შემოწმდა. ყიდვამდე გადაამოწმეთ მაღაზიის საიტზე.",
+    products: (n) => `${n} პროდუქტი`,
+    searching: "ძიება…",
+    didYouMean: "ხომ არ გულისხმობდით",
+    over_budget: (p) => `${money(p.max)}-მდე ვერაფერი მოიძებნა. ყველაზე იაფი შესაბამისი პროდუქტი ${money(p.cheapest)}-დან იწყება.`,
+    outside_filters: "არჩეულ კატეგორიებსა და მაღაზიებში ვერაფერი მოიძებნა. ეს შედეგები სხვებიდანაა.",
+    out_of_stock: "მოიძებნა მხოლოდ მარაგში არმყოფი პროდუქტები.",
+    closest: "ზუსტი დამთხვევა ვერ მოიძებნა. ეს ყველაზე ახლო პროდუქტებია.",
+    none: (q) => (q ? `„${q}“ ვერ მოიძებნა.` : "ამ ფილტრებით ვერაფერი მოიძებნა."),
+    tips: ["გამოიყენეთ ნაკლები ან მოკლე სიტყვები.", "შეამოწმეთ მართლწერა ან სცადეთ მოდელის კოდი.", "მოხსენით ფასის ლიმიტი ან სხვა ფილტრები.", "ან დაათვალიერეთ კატეგორია:"],
+    serverDown: "სერვერი არ პასუხობს. ./run.sh web ისევ მუშაობს?",
+    inStock: "მარაგშია", outOfStock: "არ არის მარაგში", stockUnknown: "მარაგი უცნობია",
+    cheapest: "ყველაზე იაფი", aiPickBadge: "AI რჩევა",
+    checked: (d) => `ფასი შემოწმდა ${d}`, checkedRange: (a, b) => `ფასები შემოწმდა ${a}-დან ${b}-მდე`,
+    checkedNow: "ახლახან შემოწმდა მაღაზიის გვერდზე",
+    categoryLine: (sub, cat) => (sub ? `${cat}: ${sub}` : cat),
+    writing: (s) => `იწერება… ${s} წმ (ამ კომპიუტერზე ჩვეულებრივ დაახლოებით ერთი წუთი)`,
+    webSearching: "ქართულ მაღაზიებში ძიება ინტერნეტით…",
+    webUnavailable: (r) => `ინტერნეტით ძიება ვერ მოხერხდა (${r}).`,
+    aiUnavailable: "AI რჩევა მიუწვდომელია. ჩართეთ Ollama (ollama serve) და შეამოწმეთ, რომ qwen3:8b ჩამოტვირთულია.",
+    suggestStatus: {
+      queued: (d) => `გმადლობთ! ${d} რიგშია. დამატებამდე შევამოწმებთ robots.txt-ს, ბოტებისგან დაცვას და პროდუქტების მონაცემებს.`,
+      known: (d) => `${d} უკვე ჩვენს სიაშია.`,
+      already_queued: (d) => `${d} უკვე ელოდება შემოწმებას.`,
+      invalid: () => "ეს ვებგვერდის მისამართს არ ჰგავს. მაგალითად: newshop.ge",
+      error: () => "გაგზავნა ვერ მოხერხდა. სერვერი ისევ მუშაობს?",
+    },
+  },
+};
+
+// Category and subcategory names (keys of TAXONOMY in catalog/categories.py): [en, ka].
+const CATEGORY = {
+  pc_components: ["PC components", "კომპიუტერის ნაწილები"], computers: ["Computers", "კომპიუტერები"],
+  peripherals: ["Peripherals", "პერიფერია"], networking: ["Networking", "ქსელური მოწყობილობები"],
+  cables_and_adapters: ["Cables and adapters", "კაბელები და ადაპტერები"],
+  dev_boards: ["Development boards", "სამონტაჟო დაფები"],
+  electronic_components: ["Electronic components", "ელექტრონული კომპონენტები"],
+  power: ["Power", "კვება"], tools: ["Tools", "ხელსაწყოები"],
+  phones_and_accessories: ["Phones and accessories", "ტელეფონები და აქსესუარები"],
+  printers_and_ink: ["Printers and ink", "პრინტერები და კარტრიჯები"], gaming: ["Gaming", "გეიმინგი"],
+  audio_and_video: ["Audio and video", "აუდიო და ვიდეო"],
+  cameras_and_security: ["Cameras and security", "კამერები და დაცვა"], other: ["Other", "სხვა"],
+};
+const SUBCATEGORY = {
+  cpu: ["CPU", "პროცესორი"], gpu: ["GPU", "ვიდეობარათი"], motherboard: ["Motherboard", "დედაპლატა"],
+  ram: ["RAM", "ოპერატიული მეხსიერება"], storage: ["Storage", "მეხსიერების დისკი"],
+  psu: ["Power supply", "კვების ბლოკი"], case: ["PC case", "კორპუსი"], cooling: ["Cooling", "გაგრილება"],
+  laptop: ["Laptop", "ლეპტოპი"], desktop: ["Desktop", "დესკტოპი"], mini_pc: ["Mini PC", "მინი კომპიუტერი"],
+  laptop_accessory: ["Laptop accessory", "ლეპტოპის აქსესუარი"], monitor: ["Monitor", "მონიტორი"],
+  keyboard: ["Keyboard", "კლავიატურა"], mouse: ["Mouse", "მაუსი"], headset: ["Headset", "ყურსასმენი"],
+  webcam: ["Webcam", "ვებკამერა"], router: ["Router", "როუტერი"], switch: ["Network switch", "სვიჩი"],
+  access_point: ["Access point", "წვდომის წერტილი"], network_card: ["Network card", "ქსელის ბარათი"],
+  hdmi: ["HDMI", "HDMI"], displayport: ["DisplayPort", "DisplayPort"], usb: ["USB", "USB"],
+  ethernet: ["Ethernet", "Ethernet"], power_cable: ["Power cable", "კვების კაბელი"],
+  adapter: ["Adapter", "ადაპტერი"], arduino: ["Arduino", "Arduino"], raspberry_pi: ["Raspberry Pi", "Raspberry Pi"],
+  esp32: ["ESP32", "ESP32"], stm32: ["STM32", "STM32"], shields_and_modules: ["Modules and shields", "მოდულები"],
+  transistor: ["Transistor", "ტრანზისტორი"], resistor: ["Resistor", "რეზისტორი"],
+  capacitor: ["Capacitor", "კონდენსატორი"], diode: ["Diode", "დიოდი"], ic: ["IC", "მიკროსქემა"],
+  sensor: ["Sensor", "სენსორი"], relay: ["Relay", "რელე"], connector: ["Connector", "კონექტორი"],
+  power_module: ["Power module", "კვების მოდული"], battery: ["Battery", "ბატარეა"],
+  charger: ["Charger", "დამტენი"], ups: ["UPS", "უწყვეტი კვების წყარო"],
+  soldering: ["Soldering", "სარჩილავი"], multimeter: ["Multimeter", "მულტიმეტრი"],
+  breadboard: ["Breadboard", "მაკეტის დაფა"], jumper_wires: ["Jumper wires", "ჯამპერები"],
+  smartphone: ["Smartphone", "სმარტფონი"], tablet: ["Tablet", "პლანშეტი"], wearable: ["Smartwatch", "სმარტ საათი"],
+  phone_case: ["Phone case", "ქეისი"], screen_protector: ["Screen protector", "დამცავი მინა"],
+  phone_holder: ["Phone holder", "დამჭერი"], printer: ["Printer", "პრინტერი"],
+  ink_and_toner: ["Ink and toner", "კარტრიჯი"], scanner: ["Scanner", "სკანერი"],
+  console: ["Console", "კონსოლი"], game: ["Game", "თამაში"], controller: ["Controller", "ჯოისტიკი"],
+  gaming_furniture: ["Gaming chair or desk", "სათამაშო ავეჯი"], vr_headset: ["VR headset", "VR სათვალე"],
+  speaker: ["Speaker", "დინამიკი"], microphone: ["Microphone", "მიკროფონი"], tv: ["TV", "ტელევიზორი"],
+  projector: ["Projector", "პროექტორი"], security_camera: ["Security camera", "სათვალთვალო კამერა"],
+  video_recorder: ["Video recorder", "ვიდეოჩამწერი"], intercom: ["Intercom", "დომოფონი"], camera: ["Camera", "კამერა"],
+};
+
+// ===== State =====
+let lang = "en";          // UI language: "en" or "ka"
+let meta = null;          // /api/meta: categories, stores, examples
+let last = null;          // the last /api/search answer (re-rendered on a language switch)
+let lastWeb = null;       // the last web event (re-rendered on a language switch)
+let stream = null;        // the open EventSource, closed when a new search starts
+let aiTimer = null;       // interval updating "Writing… 12 s"
+let aiRefs = [];          // card ids in the order the AI numbered them ([1] = aiRefs[0])
+let aiText = "";          // the AI's answer so far
+
+const $ = (id) => document.getElementById(id);
+const t = (key) => TEXT[lang][key];
+const locale = () => (lang === "ka" ? "ka-GE" : "en-GB");
+
+/** A price as "1,599 ₾" (or the Georgian number format); "?" when unknown. */
+function money(value) {
+  if (value === null || value === undefined) return "?";
+  return `${new Intl.NumberFormat(locale(), { maximumFractionDigits: 2 }).format(value)} ₾`;
+}
+
+/** "2026-11-21" -> "21 Nov" in the UI language. */
+function shortDate(iso) {
+  return new Intl.DateTimeFormat(locale(), { day: "numeric", month: "short" }).format(new Date(iso));
+}
+
+/** A category name, or the key itself when it is new to this page. */
+function categoryName(key) { return (CATEGORY[key] || [key, key])[lang === "ka" ? 1 : 0]; }
+function subcategoryName(key) { return key ? (SUBCATEGORY[key] || [key, key])[lang === "ka" ? 1 : 0] : ""; }
+
+/** Create an element with a class and text (textContent: never interpreted as HTML). */
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined && text !== null) node.textContent = text;
+  return node;
+}
+
+// ===== Language =====
+/** Switch the UI language: static texts, then the current results again. remember=true
+    (a click on ქა/EN) saves the choice; the automatic first choice is not saved. */
+function setLanguage(next, remember = false) {
+  lang = next;
+  if (remember) {
+    try { localStorage.setItem("lang", lang); } catch (e) { /* private mode: not remembered */ }
+  }
+  document.documentElement.lang = lang;
+  document.title = t("title");
+  document.querySelectorAll("[data-i18n]").forEach((node) => { node.textContent = t(node.dataset.i18n); });
+  document.querySelectorAll("[data-i18n-placeholder]").forEach((node) => { node.placeholder = t(node.dataset.i18nPlaceholder); });
+  document.querySelectorAll(".lang-switch button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.lang === lang)));
+  updateAiToggle();
+  if (meta) renderFilterOptions();
+  if (last) renderResults(last);
+  if (lastWeb) renderWeb(lastWeb);
+  if (aiRefs.length) renderAiText();
+}
+
+// ===== Filters =====
+/** Category radios and store checkboxes, with product counts, from /api/meta. */
+function renderFilterOptions() {
+  const params = new URLSearchParams(location.search);
+  const chosen = params.get("category") || "";
+  const catBox = $("category-options");
+  catBox.replaceChildren();
+  const options = [{ key: "", count: null }, ...meta.categories];
+  for (const c of options) {
+    const label = el("label", "check");
+    const input = el("input");
+    input.type = "radio"; input.name = "category"; input.value = c.key; input.checked = c.key === chosen;
+    label.append(input, el("span", null, c.key ? categoryName(c.key) : t("all")));
+    if (c.count !== null) label.append(el("span", "count", String(c.count)));
+    catBox.append(label);
+  }
+  const chosenStores = params.getAll("store");
+  const storeBox = $("store-options");
+  storeBox.replaceChildren();
+  for (const s of meta.stores) {
+    const label = el("label", "check");
+    const input = el("input");
+    input.type = "checkbox"; input.name = "store"; input.value = s.domain; input.checked = chosenStores.includes(s.domain);
+    label.append(input, el("span", null, s.domain), el("span", "count", String(s.count)));
+    storeBox.append(label);
+  }
+  updateFilterCount();
+}
+
+/** The current search as URL parameters (also kept in the address bar for reload/sharing). */
+function currentParams() {
+  const params = new URLSearchParams();
+  const q = $("q").value.trim();
+  if (q) params.set("q", q);
+  const cat = document.querySelector('input[name="category"]:checked');
+  if (cat && cat.value) params.append("category", cat.value);
+  document.querySelectorAll('input[name="store"]:checked').forEach((s) => params.append("store", s.value));
+  if ($("min-price").value) params.set("min_price", $("min-price").value);
+  if ($("max-price").value) params.set("max_price", $("max-price").value);
+  if (!$("in-stock").checked) params.set("in_stock", "false");
+  if ($("sort").value !== "relevance") params.set("sort", $("sort").value);
+  return params;
+}
+
+/** "Filters (2)" on the phone toggle: how many filters are set. */
+function updateFilterCount() {
+  const p = currentParams();
+  const n = p.getAll("category").length + p.getAll("store").length + (p.has("min_price") ? 1 : 0)
+    + (p.has("max_price") ? 1 : 0) + (p.has("in_stock") ? 1 : 0);
+  $("filters-toggle").textContent = n ? `${t("filters")} (${n})` : t("filters");
+}
+
+// ===== Search =====
+/** Run a search: catalog results now, then the stream for web results and the AI pick. */
+async function search() {
+  const params = currentParams();
+  history.replaceState(null, "", params.toString() ? `?${params}` : location.pathname);
+  updateFilterCount();
+  if (stream) { stream.close(); stream = null; }   // also stops the model on the server
+  resetAi(); resetWeb();
+  if (!params.has("q") && ![...params.keys()].some((k) => k !== "sort")) {
+    last = null; $("cards").replaceChildren(); $("empty").hidden = true;
+    $("result-count").textContent = ""; $("message").hidden = true; $("did-you-mean").hidden = true;
+    return;
+  }
+  $("result-count").textContent = t("searching");
+  $("results").setAttribute("aria-busy", "true");
+  try {
+    const response = await fetch(`/api/search?${params}`);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    last = await response.json();
+  } catch (e) {
+    last = null;
+    $("cards").replaceChildren(); $("empty").hidden = true;
+    $("result-count").textContent = "";
+    showMessage(t("serverDown"), true);
+    return;
+  } finally {
+    $("results").removeAttribute("aria-busy");
+  }
+  renderResults(last);
+  openStream(params);
+}
+
+/** One line under the results bar; error=true makes it red. */
+function showMessage(text, error = false) {
+  $("message").textContent = text;
+  $("message").classList.toggle("error", error);
+  $("message").hidden = !text;
+}
+
+/** Results bar, explanation line, did-you-mean and the cards. */
+function renderResults(data) {
+  const kind = data.kind;
+  const cards = data.cards;
+  $("result-count").textContent = cards.length ? t("products")(cards.length) : "";
+
+  // Did you mean: a button that searches for the corrected text.
+  const dym = $("did-you-mean");
+  dym.replaceChildren();
+  if (data.did_you_mean) {
+    const button = el("button", "link-button", data.did_you_mean);
+    button.type = "button";
+    button.addEventListener("click", () => { $("q").value = data.did_you_mean; search(); });
+    dym.append(`${t("didYouMean")} `, button, "?");
+  }
+  dym.hidden = !data.did_you_mean;
+
+  // What the search had to relax (worded here, in the UI language).
+  const p = data.message.params;
+  const explain = { over_budget: () => t("over_budget")(p), outside_filters: () => t("outside_filters"),
+    out_of_stock: () => t("out_of_stock"), closest: () => t("closest") }[kind];
+  showMessage(explain ? explain() : "");
+
+  $("cards").replaceChildren(...cards.map(renderCard));
+  renderEmpty(kind === "none" ? data.query : null, kind === "none");
+  markAiPick();
+}
+
+/** The empty state: what to try next, plus category chips to browse. */
+function renderEmpty(query, show) {
+  const box = $("empty");
+  box.replaceChildren();
+  box.hidden = !show;
+  if (!show) return;
+  box.append(el("p", "panel-title", t("none")(query)));
+  const tips = t("tips");
+  const list = el("ul");
+  tips.slice(0, 3).forEach((tip) => list.append(el("li", null, tip)));
+  box.append(list, el("p", "muted", tips[3]));
+  const chips = el("div", "chip-list");
+  (meta ? meta.categories : []).slice(0, 8).forEach((c) => {
+    const chip = el("button", "chip", categoryName(c.key));
+    chip.type = "button";
+    chip.addEventListener("click", () => {
+      $("q").value = "";
+      document.querySelectorAll('input[name="category"]').forEach((r) => { r.checked = r.value === c.key; });
+      search();
+    });
+    chips.append(chip);
+  });
+  box.append(chips);
+}
+
+/** One result card: name, "GPU in PC components", part numbers, one row per store. */
+function renderCard(card) {
+  const node = el("article", "card");
+  node.id = card.id;
+  node.tabIndex = -1;  // focusable, so an AI citation can move focus to it
+  const head = el("div", "card-head");
+  head.append(el("h3", "card-name", card.name));
+  node.append(head);
+
+  const metaLine = el("div", "card-meta");
+  metaLine.append(el("span", "muted", t("categoryLine")(subcategoryName(card.subcategory), categoryName(card.category))));
+  if (card.part_numbers.length) metaLine.append(el("span", "part", card.part_numbers.join(", ")));
+  node.append(metaLine);
+
+  const offers = el("ul", "offers");
+  for (const o of card.offers) {
+    const row = el("li", "offer" + (o.url === card.cheapest && card.offers.length > 1 ? " cheapest" : ""));
+    const link = el("a", "store", o.store);  // the store name itself is the link
+    link.href = o.url; link.target = "_blank"; link.rel = "noopener noreferrer";
+    row.append(link);
+    const tags = el("span", "tags");  // "cheapest" and the stock state, side by side
+    if (o.url === card.cheapest && card.offers.length > 1) tags.append(el("span", "tag", t("cheapest")));
+    const stock = o.in_stock === true ? t("inStock") : o.in_stock === false ? t("outOfStock") : t("stockUnknown");
+    tags.append(el("span", "tag" + (o.in_stock === false ? " out" : " muted"), stock));
+    row.append(tags);
+    const price = el("span", "price");
+    if (o.original_price && o.price && o.original_price > o.price) {
+      price.append(el("span", "was", money(o.original_price)));
+      price.append(el("span", "discount", `−${Math.round(100 * (1 - o.price / o.original_price))}% `));
+    }
+    price.append(money(o.price));
+    row.append(price);
+    offers.append(row);
+  }
+  node.append(offers);
+
+  // When the prices were scraped (web results were read just now).
+  const dates = [...new Set(card.offers.filter((o) => o.source !== "web").map((o) => o.checked))].sort();
+  const when = card.offers.every((o) => o.source === "web") ? t("checkedNow")
+    : dates.length > 1 ? t("checkedRange")(shortDate(dates[0]), shortDate(dates[dates.length - 1]))
+    : t("checked")(shortDate(dates[0]));
+  node.append(el("p", "checked muted", when));
+  return node;
+}
+
+// ===== Web results and the AI pick (server-sent events) =====
+/** Open /api/stream for this search and handle its events. */
+function openStream(params) {
+  stream = new EventSource(`/api/stream?${params}`);
+  const on = (name, handler) => stream.addEventListener(name, (e) => handler(JSON.parse(e.data)));
+  on("web_start", () => { $("web-section").hidden = false; $("web-status").textContent = t("webSearching"); });
+  on("web", (data) => { lastWeb = data; renderWeb(data); });
+  on("ai_start", (data) => startAi(data.refs));
+  on("ai_token", (data) => { aiText += data.text; renderAiText(); });
+  on("ai_done", (data) => { aiText = data.text; finishAi(); });
+  on("ai_error", () => { aiText = ""; finishAi(t("aiUnavailable")); });
+  on("done", () => { stream.close(); stream = null; });
+  // A broken connection: stop retrying (EventSource would reconnect and re-run the model).
+  stream.onerror = () => { if (stream) { stream.close(); stream = null; } finishAi(aiRefs.length && !aiText ? t("aiUnavailable") : null); };
+}
+
+/** The "From the web (not verified)" section. */
+function renderWeb(data) {
+  $("web-section").hidden = false;
+  if (data.status === "ok") {
+    $("web-status").textContent = "";
+    $("web-cards").replaceChildren(...data.cards.map(renderCard));
+    $("empty").hidden = true;  // web results answer the request after all
+  } else {
+    $("web-status").textContent = t("webUnavailable")(data.reason);
+    $("web-cards").replaceChildren();
+  }
+  markAiPick();
+}
+
+function resetWeb() {
+  lastWeb = null;
+  $("web-section").hidden = true; $("web-status").textContent = ""; $("web-cards").replaceChildren();
+}
+
+/** Show the AI panel in its "writing" state, with a running timer. */
+function startAi(refs) {
+  aiRefs = refs; aiText = "";
+  const panel = $("ai-panel");
+  panel.hidden = false;
+  panel.classList.add("writing");
+  const started = Date.now();
+  const tick = () => { $("ai-status").textContent = t("writing")(Math.round((Date.now() - started) / 1000)); };
+  tick();
+  aiTimer = setInterval(tick, 1000);
+  renderAiText();
+}
+
+/** Writing finished (or failed with `error`): stop the timer, show the final text. */
+function finishAi(error = null) {
+  clearInterval(aiTimer); aiTimer = null;
+  $("ai-panel").classList.remove("writing");
+  if (error) { $("ai-text").replaceChildren(el("span", "muted", error)); return; }
+  renderAiText();
+  markAiPick();
+}
+
+function resetAi() {
+  clearInterval(aiTimer); aiTimer = null; aiRefs = []; aiText = "";
+  $("ai-panel").hidden = true; $("ai-panel").classList.remove("writing"); $("ai-text").replaceChildren();
+  document.querySelectorAll(".card.picked").forEach((c) => c.classList.remove("picked"));
+  document.querySelectorAll(".badge").forEach((b) => b.remove());
+}
+
+/** The AI's text with "[n]" turned into buttons that jump to card n. A number outside the
+    list the AI was given is dropped: it could only point at a product we never showed. */
+function renderAiText() {
+  const box = $("ai-text");
+  box.replaceChildren();
+  const text = aiText.replace(/<think>[\s\S]*?<\/think>/g, "");
+  let at = 0;
+  for (const match of text.matchAll(/\[(\d+)\]/g)) {
+    box.append(text.slice(at, match.index));
+    const n = Number(match[1]);
+    if (n >= 1 && n <= aiRefs.length && document.getElementById(aiRefs[n - 1])) {
+      const cite = el("button", "cite", `[${n}]`);
+      cite.type = "button";
+      cite.addEventListener("click", () => {
+        const card = document.getElementById(aiRefs[n - 1]);
+        card.scrollIntoView({ behavior: "smooth", block: "center" });
+        card.focus({ preventScroll: true });
+      });
+      box.append(cite);
+    }
+    at = match.index + match[0].length;
+  }
+  box.append(text.slice(at));
+}
+
+/** Badge the first product the finished answer cites as the AI pick. */
+function markAiPick() {
+  document.querySelectorAll(".card.picked").forEach((c) => c.classList.remove("picked"));
+  document.querySelectorAll(".badge").forEach((b) => b.remove());
+  if (!aiText || $("ai-panel").classList.contains("writing")) return;
+  for (const match of aiText.matchAll(/\[(\d+)\]/g)) {
+    const n = Number(match[1]);
+    const card = n >= 1 && n <= aiRefs.length ? document.getElementById(aiRefs[n - 1]) : null;
+    if (card) {
+      card.classList.add("picked");
+      card.querySelector(".card-head").append(el("span", "badge", t("aiPickBadge")));
+      return;
+    }
+  }
+}
+
+/** Hide/Show the AI panel body; remembered between visits. */
+function updateAiToggle() {
+  const open = $("ai-toggle").getAttribute("aria-expanded") === "true";
+  $("ai-toggle").textContent = open ? t("hide") : t("show");
+  $("ai-body").hidden = !open;
+}
+
+// ===== "Know a store we're missing?" =====
+async function suggestStore(event) {
+  event.preventDefault();
+  const domain = $("suggest-domain").value.trim();
+  if (!domain) return;
+  const status = $("suggest-status");
+  let result;
+  try {
+    const response = await fetch("/api/suggest-store", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ domain }),
+    });
+    result = await response.json();
+  } catch (e) {
+    result = { status: "error" };
+  }
+  const message = t("suggestStatus")[result.status] || t("suggestStatus").error;
+  status.textContent = message(result.domain || domain);
+  status.classList.toggle("error", result.status === "invalid" || result.status === "error");
+  if (result.status === "queued") $("suggest-domain").value = "";
+}
+
+// ===== Start =====
+async function init() {
+  // Language: remembered choice, else the browser's language.
+  let saved = null;
+  try { saved = localStorage.getItem("lang"); } catch (e) { /* private mode */ }
+  const browserKa = (navigator.language || "").toLowerCase().startsWith("ka");
+  try { if (localStorage.getItem("aiCollapsed") === "1") $("ai-toggle").setAttribute("aria-expanded", "false"); } catch (e) { /* ignore */ }
+
+  // Fill the form from the address bar (a reload or a shared link repeats the search).
+  const params = new URLSearchParams(location.search);
+  $("q").value = params.get("q") || "";
+  $("min-price").value = params.get("min_price") || "";
+  $("max-price").value = params.get("max_price") || "";
+  $("in-stock").checked = params.get("in_stock") !== "false";
+  $("sort").value = params.get("sort") === "price" ? "price" : "relevance";
+
+  try {
+    meta = await (await fetch("/api/meta")).json();
+  } catch (e) {
+    showMessage(TEXT.en.serverDown, true);
+  }
+  setLanguage(saved || (browserKa ? "ka" : "en"));
+  if (meta) {
+    $("chips").replaceChildren(...meta.examples.map((example) => {
+      const chip = el("button", "chip", example);
+      chip.type = "button";
+      chip.addEventListener("click", () => { $("q").value = example; search(); });
+      return chip;
+    }));
+  }
+
+  // Events.
+  $("search-form").addEventListener("submit", (e) => { e.preventDefault(); search(); });
+  $("filters").addEventListener("change", () => search());
+  // Enter in a price field submits the filter form: search instead of reloading the page.
+  $("filters").addEventListener("submit", (e) => { e.preventDefault(); search(); });
+  $("sort").addEventListener("change", () => search());
+  $("clear-filters").addEventListener("click", () => {
+    document.querySelectorAll('input[name="category"]').forEach((r) => { r.checked = r.value === ""; });
+    document.querySelectorAll('input[name="store"]').forEach((c) => { c.checked = false; });
+    $("min-price").value = ""; $("max-price").value = ""; $("in-stock").checked = true;
+    search();
+  });
+  $("filters-toggle").addEventListener("click", () => {
+    const open = $("filters").classList.toggle("open");
+    $("filters-toggle").setAttribute("aria-expanded", String(open));
+  });
+  document.querySelectorAll(".lang-switch button").forEach((b) => b.addEventListener("click", () => setLanguage(b.dataset.lang, true)));
+  $("ai-toggle").addEventListener("click", () => {
+    const open = $("ai-toggle").getAttribute("aria-expanded") !== "true";
+    $("ai-toggle").setAttribute("aria-expanded", String(open));
+    try { localStorage.setItem("aiCollapsed", open ? "0" : "1"); } catch (e) { /* ignore */ }
+    updateAiToggle();
+  });
+  $("suggest-form").addEventListener("submit", suggestStore);
+
+  if (params.toString()) search();
+}
+
+document.addEventListener("DOMContentLoaded", init);

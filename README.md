@@ -1,10 +1,12 @@
 # higgs-agent
 
-A shopping assistant for Georgian online tech stores (Higgs AI agent course). Describe what you need in Georgian or English; it searches a catalog scraped from Georgian stores, falls back to a live web search, and shows matching products with price, store and link.
+A parts finder for Georgian online tech stores (Higgs AI agent course). Describe what you need in Georgian or English. It searches a catalog scraped from Georgian stores, tolerates typos and vague requests, compares prices across stores, and falls back to a live web search.
 
 - **Scraper:** one generic pipeline for every store (sitemaps + schema.org JSON-LD). Adding a store means adding its domain to `config/stores.yaml`.
-- **Demo:** `higgs find`, a catalog search with web fallback and an optional local-AI summary.
-- **Next:** semantic search (M2) and a LangGraph agent (M3). See `CLAUDE.md`, the spec in `docs/agent_spec.json`, and the per-store status in `docs/stores.md`.
+- **Search:** keywords, typo correction, Georgian–English synonyms, substring and meaning-based matches, merged with reciprocal rank fusion. Exact part numbers always come first.
+- **Web page:** `./run.sh web`. Catalog results at once, web results and a local-AI recommendation streamed in after.
+- **CLI:** `./run.sh "<request>"` (`higgs find`).
+- **Next:** the LangGraph agent (M3). See `CLAUDE.md`, the spec in `docs/agent_spec.json`, per-store status in `docs/stores.md`, and catalog coverage in `docs/coverage.md`.
 
 ## Setup
 
@@ -13,54 +15,67 @@ python -m venv .venv
 .venv/bin/pip install -e ".[dev]"
 ```
 
-Optional:
-
-- `.env` with `HIGGS_CONTACT=<your email>`: sent in the scraper's User-Agent so store owners can reach you.
-- `.env` with `ANTHROPIC_API_KEY`: used for the scraper's LLM fallback (`higgs scrape` without `--no-llm`).
-- `ollama pull qwen3:8b` (about 5 GB): for `--ai` recommendations, run locally on the CPU. [Ollama](https://ollama.com) must be running.
-
-## Demo
+Local models (optional but recommended), with [Ollama](https://ollama.com) running:
 
 ```bash
-./run.sh "RTX 4060"                     # catalog matches
-./run.sh "RTX 4060 under 1500 GEL"      # with a budget (also "1500 ლარამდე")
-./run.sh "KF568C34BWEAK2-32"            # exact part number
-./run.sh "ESP32 development board"      # not in the catalog -> web search
-./run.sh "RTX 4060" --ai                # plus a short recommendation from qwen3:8b
-./run.sh "RTX 4060" --no-web            # catalog only
+ollama pull nomic-embed-text   # 274 MB: meaning-based search
+ollama pull qwen3:8b           # 5 GB: the AI recommendation (--ai and the web page)
+.venv/bin/higgs index          # build the search indexes (first run ~20 min on a laptop CPU)
 ```
 
-`run.sh` activates `.venv` and passes its arguments to `higgs find`. The output is a table:
+Optional `.env` settings:
 
+- `HIGGS_CONTACT=<your email>`: sent in the scraper's User-Agent so store owners can reach you.
+- `ANTHROPIC_API_KEY`: the scraper's LLM fallback for stores without JSON-LD (`higgs scrape` without `--no-llm`).
+
+## Start the web page
+
+```bash
+./run.sh web
 ```
-Catalog: 1 good match(es), 1 exact part-number match(es)
 
-Name                                              Price (GEL)  Store      In stock  URL                    Source
-------------------------------------------------  -----------  ---------  --------  ---------------------  -------
-Kingston FURY Beast White RGB 32GB (2x16GB) DDR…     2,299.00  pcshop.ge  yes       https://pcshop.ge/...  catalog
+This starts the server at http://127.0.0.1:8765 (reachable from this computer only) and opens the browser. Stop it with Ctrl+C.
+
+- **Search:** type a request, or click an example chip. Budgets in the request work in both languages: "under 2000 GEL", "2000 ლარამდე".
+- **Results:** one card per product with a row per store; the cheapest store is highlighted. Each store name links to its product page, and each card says when its prices were checked.
+- **Filters:** category, price range, in stock only, store; sort by relevance or price.
+- **From the web (not verified):** appears only when the catalog has no good match. Prices there come live from store pages.
+- **AI pick:** qwen3 on this computer (about a minute). It may cite only the products shown, as [1], [2], …, and the first cited product gets an "AI pick" badge.
+- **ქა / EN:** switches the interface language.
+- **"Know a store we're missing?":** queues a domain for automatic vetting (`higgs discover`).
+
+## CLI demo
+
+```bash
+./run.sh "RTX 5060 under 2000 GEL"     # catalog matches within a budget
+./run.sh "ვიდეო ბარათი 2000 ლარამდე"   # the same in Georgian
+./run.sh "arduno uno"                  # typo -> 'Did you mean "arduino uno"?'
+./run.sh "BC547 transistor"            # exact part number first
+./run.sh "cheap graphics card for gaming" --ai   # plus a short qwen3 recommendation
+./run.sh "ESP32 devkit" --no-web       # catalog only
 ```
 
-**How it decides:**
-
-1. It searches the catalog. Exact part numbers come first; otherwise a product must contain every keyword.
-2. With no good match, it runs a web search (ddgs, restricted to `site:.ge`) and reads the top 3 Georgian store pages with the scraper's JSON-LD extractor. Web results are marked `web`: their price and stock come live from the store page and aren't verified by us.
-3. If the web search fails or finds nothing, it prints `web search unavailable (reason)` and shows the closest catalog products, if any.
-4. `--ai` asks the local qwen3:8b for 3–5 sentences that may use only the products in the table.
+When nothing matches, the search relaxes step by step and says what it relaxed: the price range ("Nothing under 1000 GEL; the cheapest matches cost from 1,599 GEL"), then the filters, then stock, then fewer words.
 
 ## Other commands
 
 ```bash
-higgs scrape --store pcshop.ge --limit 40 --no-llm   # sample a store
-higgs scrape --store pcshop.ge --no-llm              # whole store
-higgs scrape --no-llm                                # every enabled store
-higgs stores                                         # per-store status table
-pytest                                               # offline tests (pytest -m live: real sites)
+higgs scrape --store dac.ge --limit 40 --no-llm   # try a store on a 40-page sample
+higgs scrape --store dac.ge --no-llm              # whole store
+higgs stores                                      # per-store status table
+higgs coverage                                    # docs/coverage.md: products per category per store
+higgs reclassify                                  # re-run the category rules (no fetching)
+higgs classify --local                            # qwen3 categorizes what's left in "other" (hours; run overnight)
+higgs index                                       # refresh the search indexes (only changed products)
+higgs eval                                        # search quality on eval/queries.yaml -> eval/results.md
+pytest                                            # offline tests (pytest -m live: real sites)
 ```
 
-Stores are scraped at 1 request per second each. Different stores can run in parallel as separate processes, e.g. one `higgs scrape --store <domain> --no-llm &` per store.
+Stores are scraped at 1 request per second each (slower if robots.txt asks). Different stores can run in parallel as separate processes.
 
 ## Known limitations
 
-- **Unreliable web search:** DuckDuckGo currently rejects ddgs' requests (HTTP 202), Brave rate-limits (429) and Mojeek blocks (403). ddgs's `auto` mode then relies mostly on Yahoo, which answers only part of the time, so web search often reports "web search unavailable".
-- **Products without structured data:** stores without JSON-LD (itworks.ge, pclion.ge, veli.store) need the LLM fallback. dac.ge loads its prices with JavaScript.
-- **`--ai` needs the model:** it only works once `qwen3:8b` is pulled.
+- **Web search is unreliable:** DuckDuckGo rejects ddgs' requests (HTTP 202), Brave rate-limits (429) and Mojeek blocks (403). ddgs's `auto` mode then relies mostly on Yahoo, which answers only part of the time.
+- **Stores without structured data** (itworks.ge, pclion.ge, veli.store) need the LLM fallback, which waits for a working Anthropic key. electroholic.ge is JavaScript-only.
+- **Slow local AI:** a laptop CPU takes about a minute per recommendation. While `higgs index` or `higgs classify --local` runs, searches skip the meaning-based list after 3 s instead of waiting.
+- **Cross-store grouping is conservative:** it needs the same brand and manufacturer part number, so the same product listed differently in two stores shows up as two cards.
