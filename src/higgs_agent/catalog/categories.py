@@ -154,7 +154,7 @@ _RULES: list[tuple[str, str, str | None]] = [
     (
         (
             r"\bfuses?\b|\bcrystal \d|quartz|oscillator|\btriac\b|thyristor|varistor|"
-            r"inductor|\bchoke\b|buzzer|reed switch|\bdip \d|^switch\b|heatsink|\bknob\b|"
+            r"inductor|\bchoke\b|buzzer|reed switch|\bdip \d|^switch \d|heatsink|\bknob\b|"
             r"thermostat|\bოპტრონ|დროსელ"
         ),
         "electronic_components",

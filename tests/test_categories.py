@@ -71,6 +71,7 @@ def test_deepest_breadcrumb_wins():
         ("Fuse FUSE 20MM 5.00A", ("electronic_components", None)),
         ("IR photodiode 585 B FOTO DIOD", ("electronic_components", "diode")),
         ("Drill bit 98880 MET HSS 8.0MM", ("tools", None)),
+        ("Switch 422 B DIP 3", ("electronic_components", None)),
         ("Push-button 464 B 250V 16A", ("electronic_components", None)),
     ],
 )
@@ -120,6 +121,15 @@ def test_breadcrumb_level_that_is_the_product_name_is_skipped():
     assert map_category(crumbs, name='DELL Wor Laptops 14-16"') == (
         "computers",
         "laptop_accessory",
+    )
+
+
+def test_a_section_named_switch_is_not_a_component():
+    """dac.ge's "Switch 422 B DIP 3" is a component, but a store section called just
+    "Switch" (network switches on a PC site) must not become one."""
+    assert map_category(["Network", "Switch"], name="TP-Link TL-SG108") != (
+        "electronic_components",
+        None,
     )
 
 
