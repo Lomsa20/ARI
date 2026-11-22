@@ -300,7 +300,10 @@ _RULES: list[tuple[str, str, str | None]] = [
     ),
     (r"mini ?pc|\bnuc\b|მინი კომპიუტერ|beelink|minisforum", "computers", "mini_pc"),
     (
-        r"desktop pc|desktop computer|gaming pc|all-in-one|სისტემური ბლოკ|\bimac\b",
+        (
+            r"desktop pc|desktop computer|gaming pc|all-in-one|სისტემური ბლოკ|\bimac\b|"
+            r"სათამაშო კომპიუტერ|პერსონალური კომპიუტერ|დესკტოპ"
+        ),
         "computers",
         "desktop",
     ),
@@ -588,7 +591,9 @@ OUT_OF_SCOPE = re.compile(
 )
 # The same sections in Georgian breadcrumbs (word stems).
 OUT_OF_SCOPE_KA = re.compile(
-    r"სამკაულ|ოქრო|ავეჯ|სამზარეულო|კოსმეტიკ|სილამაზ|პარფიუმ|სუნამო|თმის|სათამაშო|ტანსაცმ|"
+    # სათამაშოებ = "toys"; not the bare სათამაშო, which also means "gaming"
+    # (სათამაშო კომპიუტერი = gaming computer at gamers.ge).
+    r"სამკაულ|ოქრო|ავეჯ|სამზარეულო|კოსმეტიკ|სილამაზ|პარფიუმ|სუნამო|თმის|სათამაშოებ|ტანსაცმ|"
     r"ფეხსაცმ|სპორტ|ცხოველ|ბავშვ|საყოფაცხოვრებო|ავტონაწილ|საბურავ|ლეიბ|საწოლ|ბაღის|კონდიციონერ|"
     r"გამათბობ|მტვერსასრუტ"
 )

@@ -133,6 +133,17 @@ def test_a_section_named_switch_is_not_a_component():
     )
 
 
+def test_georgian_gaming_is_not_toys():
+    """სათამაშო means both "toy" and "gaming": gamers.ge's gaming PCs must stay visible
+    (and be desktops, not GPUs, although their names list the graphics card)."""
+    crumbs = ["კომპიუტერები", "სათამაშო კომპიუტერი"]
+    assert map_category(crumbs, name="Intel Core i5-14400F | RTX 5060 Ti 8GB") == (
+        "computers",
+        "desktop",
+    )
+    assert map_category(["სათამაშოები"], name="Lego") == ("out_of_scope", None)
+
+
 def test_catch_all_sections_are_skipped():
     """pcshop.ge's "Notebook Accessories > Other Notebook Options": "Other ..." says nothing,
     so the level above decides (an accessory, not a laptop)."""

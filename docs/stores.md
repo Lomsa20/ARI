@@ -17,7 +17,7 @@ Which stores the generic scraper handles, and how well. The table below is **gen
 | Store | Status | Discovery | Products | JSON-LD coverage | Notes | Checked (UTC) |
 |---|---|---|---|---|---|---|
 | pcshop.ge | **works** | sitemap | 4081 | 99% | 26 pages waiting for the LLM fallback; 1 out of scope | 2026-11-21 13:42 |
-| ee.ge | **unreachable** | - | 375 | - | DNS failure: HTTPSConnectionPool(host='ee.ge', port=443): Max retries exceeded with url: /en/computers-and-gaming/samsung-ls24e65udwd-ci-p972 (Caused by NameResolu | 2026-11-21 14:20 |
+| ee.ge | **works** | sitemap | 3041 | 100% | 1 pages waiting for the LLM fallback; 72 out of scope | 2026-11-22 19:29 |
 | zoommer.ge | **works** | sitemap | 2403 | 100% | 1 fetch errors | 2026-11-21 15:37 |
 | itworks.ge | not checked yet | - | - | - |  | - |
 | gstore.ge | **works** | sitemap | 871 | 100% | 1 pages waiting for the LLM fallback; 21 fetch errors | 2026-11-21 13:50 |
@@ -26,17 +26,18 @@ Which stores the generic scraper handles, and how well. The table below is **gen
 | breezy.ge | **needs_fallback** | sitemap | 389 | 41% | 568 pages waiting for the LLM fallback; product URLs found by sampling URL patterns | 2026-11-21 13:51 |
 | veli.store | not checked yet | - | - | - |  | - |
 | megatechnica.ge | **works** | sitemap | 564 | 100% | 2154 out of scope; 2 fetch errors | 2026-11-21 15:40 |
-| elshop.ge | **unreachable** | - | 2003 | - | DNS failure: HTTPSConnectionPool(host='elshop.ge', port=443): Max retries exceeded with url: /en/p/moduluri-kontaktori-ac230v-4no-32a-tengen-tgch1n-3240-73195 (Cau | 2026-11-21 14:20 |
+| elshop.ge | **works** | sitemap | 9967 | 83% | 2061 pages waiting for the LLM fallback; 113 out of scope | 2026-11-22 18:24 |
 | chip.ge | **works** | sitemap | 1893 | 89% | 229 pages waiting for the LLM fallback; product URLs found by sampling URL patterns | 2026-11-21 15:29 |
 | comphouse.ge | **works** | sitemap | 4079 | 100% | 6 pages waiting for the LLM fallback; 3 out of scope | 2026-11-21 16:09 |
-| edisonstore.ge | **works** | sitemap | 40 | 100% | sitemap reading stopped at 2000 URLs (limit) | 2026-11-21 15:56 |
-| dac.ge | **works** | sitemap | 40 | 100% | sitemap reading stopped at 18216 URLs (limit) | 2026-11-21 16:24 |
+| edisonstore.ge | **works** | sitemap | 2828 | 99% | 15 pages waiting for the LLM fallback; 16 out of scope; 4 fetch errors | 2026-11-22 18:01 |
+| dac.ge | **works** | sitemap | 5803 | 100% | 45 out of scope | 2026-11-22 18:05 |
 | electroholic.ge | **needs_fallback** | crawl | 0 | - | components and starter kits, but a JavaScript single-page app; the HTML has no products; no product URLs found: set sitemap or start_urls in config/stores.yaml. | 2026-11-21 15:54 |
 | extra.ge | works | - | - | - | marketplace with ~250k products in unfiltered sitemaps; category pages load products with JavaScript, so a tech-only crawl is not possible | - |
 | alta.ge | blocked | - | - | - | Cloudflare bot challenge on every page except robots.txt | - |
 | ultra.ge | blocked | - | - | - | Cloudflare bot challenge | - |
 | mymarket.ge | blocked | - | - | - | Cloudflare bot challenge (vendoo.ge redirects here) | - |
 | eleqtroni.ge | not checked yet | - | - | - | cables and accessories; TLS certificate expired on 2026-11-19 | - |
+| gamers.ge | **works** | sitemap | 2159 | 100% | 1 pages waiting for the LLM fallback; 144 out of scope | 2026-11-22 17:55 |
 <!-- stores-table:end -->
 
 ## Survey notes (2026-11-19, first scraper version)
