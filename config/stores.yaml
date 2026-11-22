@@ -103,3 +103,6 @@ stores:
     notes: Cloudflare bot challenge (vendoo.ge redirects here)
   - domain: eleqtroni.ge # enabled on purpose: unreachable stores are retried on every run
     notes: cables and accessories; TLS certificate expired on 2026-11-19
+
+  # --- Added by store discovery (`higgs discover`); see docs/stores.md ---
+  - domain: gamers.ge # added by higgs discover 2026-11-22
