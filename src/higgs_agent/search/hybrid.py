@@ -151,7 +151,9 @@ def meaning_matches(
     try:
         ids = future.result(timeout=SEMANTIC_TIMEOUT_S)
     except FutureTimeout:
-        log.warning("meaning-based search skipped: no embedding within %s s", SEMANTIC_TIMEOUT_S)
+        # INFO, not WARNING: expected while a background job is embedding, and nothing
+        # the person searching can act on (it still lands in data/logs/higgs.log).
+        log.info("meaning-based search skipped: no embedding within %s s", SEMANTIC_TIMEOUT_S)
         return []
     except Exception as e:  # noqa: BLE001 - e.g. Ollama not running: keyword search goes on
         log.warning("meaning-based search unavailable: %s", e)
