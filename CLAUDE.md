@@ -277,6 +277,11 @@ START -> agent -(tool calls)-> tools -(a check settled the pick)-> answer -> END
 - Picks against the structured pick: 5/12 the same; the monitor (464 GEL) and the cheap GPU (RTX 3050, 1,064 GEL) equal the "real cheapest" picks; worse: "ESP32" (an ESP32 power board instead of a dev board), "temperature sensor for arduino" (a Venz room sensor instead of a DS18B20), "laptop for programming" (i3 at 1,699 GEL instead of i7 at 1,999). Scripts: scratchpad `agent/measure_agent.py`.
 - Not built (would need the user's OK, it changes the requested signature): check_price by product number instead of link, ~20 output tokens instead of 23-89.
 
+**Measured, code-first agent** (brief part 6, 2026-11-24, 12 queries + 5 budget queries, after a warm-up):
+- Run 1 (quiet machine, before the live deadline): total median **22.4 s** (7.0-56.9); live check median 3.6 s (slowest 17.2 s: robots.txt + a store's pace; per page median 1.0 s); model loop median 18.1 s; tool calls per question 0-3 (mostly 1: check_price on a result already checked, or a second catalog search); 2/17 hit the 40 s limit (the model searched the catalog again twice); no web search was needed (BC547 skipped it: fixed).
+- Run 2 (after the fixes, but the machine was busy: a 44-minute SQL query and the user's own searches on Ollama): live check median 3.1 s, slowest 5.0 s (the new deadline); BC547 now gets the guardrail web search (ddgs found nothing; loop 14.3 s); 8/17 hit the 40 s limit because single model calls took 20-33 s. Measure again on a quiet machine before judging the limit.
+- No tool call failed to parse in either run.
+
 ## LLM usage (`config.py`)
 
 - Built with `init_chat_model(LLM_MODEL, model_provider=LLM_PROVIDER, ...)`. The defaults are `"anthropic"`, `"claude-haiku-5-5"`. The one-line switches are `"claude-sonnet-5-5"`, or `"ollama"` + `"qwen3:8b"`.

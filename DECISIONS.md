@@ -30,3 +30,7 @@ One line per decision made without asking, newest last (brief: next-round-brief.
 - 2026-11-23 · 6: the 40 s limit covers the model loop (after code's search and live check); a stopped loop answers with the budget rule when there is one (instant), else the structured pick.
 - 2026-11-23 · 6: live checks reuse one polite client per store for the server's lifetime (robots.txt read once); 3 s per page, one page at a time per store.
 - 2026-11-23 · 6: the one-line steps replace the AI panel's per-call list; the brief's "→" separators are used there (the earlier no-arrows rule was about links).
+- 2026-11-24 · 6: the live step got a 5 s overall deadline (pages still loading keep their catalog price; their result still fills the cache); measured: one step took 17 s without it.
+- 2026-11-24 · 6: the web guardrail also runs after a price check settled the pick (BC547 skipped the web that way); the model then answers again with the web results.
+- 2026-11-24 · 4: products.image_url got an index; the placeholder check took 44 minutes without it, 0.2 s with it.
+- 2026-11-24 · 6: no third timing run while the user was using the app (Ollama busy); run 1 (quiet machine) is the reference, run 2 is reported with its caveat.
