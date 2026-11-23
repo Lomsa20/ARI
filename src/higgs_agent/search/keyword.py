@@ -28,12 +28,13 @@ from dataclasses import dataclass, field
 
 from higgs_agent.catalog.db import row_to_product
 from higgs_agent.catalog.models import Product
-from higgs_agent.catalog.normalize import parse_price, query_part_numbers
+from higgs_agent.catalog.normalize import query_part_numbers
 
 # Words that carry no product meaning ("cheap RTX 4060 for gaming" -> rtx, 4060, gaming).
 STOPWORDS = {
     "a", "an", "and", "or", "the", "for", "with", "of", "to", "in", "on", "my", "me", "i",
     "need", "want", "looking", "buy", "cheap", "cheapest", "best", "good", "some", "any",
+    "საუკეთესო",  # "best": a wish, not a word product names contain
     "something", "anything", "thing", "things", "your", "our", "is", "it", "that", "this",
     "price", "prices", "gel", "lari", "please", "under", "below", "max", "up",
     "და", "ან", "მინდა", "მჭირდება", "იაფი", "კარგი", "ფასი", "ფასები", "ლარი", "ლარამდე",
@@ -47,23 +48,6 @@ _KA_ENDINGS = sorted(
     reverse=True,
 )  # fmt: skip
 _GEORGIAN = re.compile(r"[ა-ჿ]")  # Georgian (Mkhedruli) letters
-# A price in a request: "1500", "1500.50", "1 500" or "1,500" (thousands separators only
-# before groups of exactly 3 digits). Spaces are allowed ONLY that way, so in
-# "RTX 4060 1500 ლარამდე" the number is 1500, not "4060 1500".
-_NUMBER = r"(\d{1,3}(?:[ .,]\d{3})+(?:[.,]\d+)?|\d+(?:[.,]\d+)?)"
-# Budget phrases. English: "under 150 GEL", "max 150", "up to 150₾", "< 150".
-# Georgian: "150 ლარამდე" / "150₾-მდე" ("up to 150"), "მაქსიმუმ 150" ("at most 150").
-_BUDGET_PATTERNS = [
-    re.compile(
-        r"(?:under|below|less than|cheaper than|max(?:imum)?|up to|at most|budget(?: of)?|<=?)"
-        # After the number: a currency, or at least no unit letters ("up to 32GB" and
-        # "max 65W" are specs, not budgets; [\d.,]* stops "3" in "32GB" from matching).
-        rf"\s*:?\s*{_NUMBER}(?:\s*(?:gel|₾|lari|ლარი?)|(?![\d.,]*[a-z%]))",
-        re.IGNORECASE,
-    ),
-    re.compile(rf"{_NUMBER}\s*(?:₾|gel|ლარ[ა-ჰ]*?)?\s*-?მდე", re.IGNORECASE),
-    re.compile(rf"მაქსიმუმ\s*{_NUMBER}", re.IGNORECASE),
-]
 
 
 @dataclass
@@ -132,13 +116,15 @@ def parse_request(text: str) -> ParsedRequest:
     ["ESP32WROOM32"], max_price 30.0.
     """
     # Step 1: find and remove the budget phrase, so "150" isn't searched as a keyword.
-    max_price = None
+    # search/budget.py reads it (GEL, $ or €, "under", "-მდე", "around" = +10%, ...); the
+    # limit in GEL becomes the price filter.
+    from higgs_agent.search.budget import parse_budget  # imported here: budget imports us
+
+    budget = parse_budget(text)
+    max_price = budget.limit_gel
     rest = text
-    for pattern in _BUDGET_PATTERNS:
-        if match := pattern.search(rest):
-            max_price = parse_price(match.group(1))
-            rest = rest[: match.start()] + " " + rest[match.end() :]
-            break
+    if budget.span:
+        rest = text[: budget.span[0]] + " " + text[budget.span[1] :]
     # Step 2: keywords = words (any script) minus stopwords. \w+ splits "ESP32-WROOM-32"
     # into esp32, wroom, 32, the same way the FTS5 tokenizer split the product names.
     # Single letters ("Gaming X") are dropped; single digits ("Raspberry Pi 5") are kept.

@@ -1,0 +1,243 @@
+# Relative performance of GPU and CPU chips (catalog/performance.py).
+#
+# Source: PassMark Software. GPUs: G3D Mark (videocardbenchmark.net/gpu_list.php); CPUs:
+# CPU Mark (cpubenchmark.net cpu_list and the high/mid/low-range charts). Fetched
+# 2026-11-23. Only chips sold in our catalog are listed (parts, plus the GPUs inside
+# laptops, which are different chips: "... Laptop GPU").
+#
+# score = 100 x PassMark / baseline. Baselines: GPU "GeForce RTX 4060" (19477),
+# CPU "AMD Ryzen 5 5600" (21489). passmark = the raw score.
+# unsure: true = matched to a near name (an older Intel chip listed as "... @ 3.30GHz"), or
+# a synthetic benchmark that ranks this chip oddly; treat its order as approximate.
+# PassMark is one synthetic benchmark: good for ordering chips, not exact game FPS.
+
+gpu:
+  "GeForce RTX 5090": {score: 200, passmark: 39035}
+  "GeForce RTX 4090": {score: 195, passmark: 38012}
+  "GeForce RTX 5080": {score: 183, passmark: 35652}
+  "GeForce RTX 4080": {score: 177, passmark: 34443}
+  "GeForce RTX 5070 Ti": {score: 166, passmark: 32329}
+  "GeForce RTX 4070 Ti SUPER": {score: 164, passmark: 31845}
+  "GeForce RTX 4070 Ti": {score: 162, passmark: 31516}
+  "GeForce RTX 3090 Ti": {score: 150, passmark: 29176}
+  "Radeon RX 7900 XT": {score: 150, passmark: 29129}
+  "GeForce RTX 5070": {score: 147, passmark: 28684}
+  "Radeon RX 9070 XT": {score: 138, passmark: 26930}
+  "GeForce RTX 4070": {score: 138, passmark: 26850}
+  "GeForce RTX 3080 Ti": {score: 137, passmark: 26719}
+  "Radeon RX 6900 XT": {score: 137, passmark: 26633}
+  "GeForce RTX 3080 12GB": {score: 136, passmark: 26553}
+  "GeForce RTX 3090": {score: 136, passmark: 26456}
+  "Radeon RX 9070": {score: 130, passmark: 25376}
+  "Radeon RX 6800 XT": {score: 129, passmark: 25120}
+  "GeForce RTX 3080": {score: 128, passmark: 24965}
+  "Radeon RX 9070 GRE": {score: 119, passmark: 23218}
+  "GeForce RTX 3070 Ti": {score: 119, passmark: 23153}
+  "GeForce RTX 5060 Ti 16GB": {score: 116, passmark: 22635}
+  "GeForce RTX 4060 Ti": {score: 116, passmark: 22596}
+  "GeForce RTX 5070 Ti Laptop GPU": {score: 116, passmark: 22549}
+  "GeForce RTX 4060 Ti 16GB": {score: 116, passmark: 22522}
+  "GeForce RTX 3070": {score: 113, passmark: 22059}
+  "Radeon RX 6800": {score: 113, passmark: 22046}
+  "GeForce RTX 5060 Ti 8GB": {score: 112, passmark: 21755}
+  "GeForce RTX 2080 Ti": {score: 110, passmark: 21396}
+  "GeForce RTX 5060": {score: 106, passmark: 20580}
+  "GeForce RTX 3060 Ti": {score: 104, passmark: 20205}
+  "Radeon RX 9060 XT 16GB": {score: 103, passmark: 20145}
+  "Radeon RX 9060 XT 8GB": {score: 101, passmark: 19730}
+  "Radeon RX 6700 XT": {score: 101, passmark: 19711}
+  "GeForce RTX 4060": {score: 100, passmark: 19477}
+  "GeForce RTX 5070 Laptop GPU": {score: 98, passmark: 19167}
+  "GeForce GTX 1080 Ti": {score: 95, passmark: 18597}
+  "GeForce RTX 2070 SUPER": {score: 93, passmark: 18120}
+  "Radeon RX 9060": {score: 91, passmark: 17655}
+  "GeForce RTX 4060 Laptop GPU": {score: 89, passmark: 17302}
+  "GeForce RTX 3060": {score: 87, passmark: 16872}
+  "GeForce RTX 5060 Laptop GPU": {score: 86, passmark: 16796}
+  "GeForce RTX 3060 12GB": {score: 86, passmark: 16694}
+  "GeForce RTX 5050": {score: 86, passmark: 16688}
+  "GeForce RTX 2060 SUPER": {score: 84, passmark: 16447}
+  "Radeon RX 6600 XT": {score: 84, passmark: 16447}
+  "Radeon RX 5700 XT": {score: 82, passmark: 16015}
+  "GeForce RTX 2060 12GB": {score: 82, passmark: 15912}
+  "GeForce GTX 1080": {score: 80, passmark: 15608}
+  "GeForce RTX 3060 8GB": {score: 78, passmark: 15238}
+  "Radeon RX 6600": {score: 77, passmark: 15030}
+  "GeForce GTX 1070 Ti": {score: 75, passmark: 14678}
+  "GeForce RTX 4050 Laptop GPU": {score: 73, passmark: 14192}
+  "GeForce RTX 2060": {score: 72, passmark: 14068}
+  "GeForce RTX 5050 Laptop GPU": {score: 72, passmark: 13948}
+  "GeForce GTX 1070": {score: 69, passmark: 13510}
+  "Radeon RX 5600 XT": {score: 69, passmark: 13374}
+  "GeForce GTX 1660 SUPER": {score: 65, passmark: 12653}
+  "Intel Arc A750": {score: 65, passmark: 12617}
+  "GeForce GTX 1660 Ti": {score: 64, passmark: 12539}
+  "GeForce RTX 3050 8GB": {score: 64, passmark: 12450}
+  "GeForce RTX 3050 Laptop GPU": {score: 60, passmark: 11718}
+  "GeForce GTX 1660": {score: 60, passmark: 11612}
+  "GeForce RTX 3050 6GB": {score: 55, passmark: 10737}
+  "GeForce RTX 3050 Ti Laptop GPU": {score: 52, passmark: 10060}
+  "GeForce GTX 1060": {score: 51, passmark: 10009}
+  "GeForce GTX 1060 3GB": {score: 51, passmark: 9858}
+  "GeForce GTX 970": {score: 49, passmark: 9635}
+  "Radeon RX 6500 XT": {score: 49, passmark: 9619}
+  "GeForce GTX 1060 5GB": {score: 47, passmark: 9245}
+  "Radeon RX 580": {score: 45, passmark: 8780}
+  "Radeon RX 480": {score: 44, passmark: 8524}
+  "GeForce GTX 780": {score: 41, passmark: 7977}
+  "GeForce GTX 1650": {score: 40, passmark: 7861}
+  "GeForce GTX 1050 Ti": {score: 33, passmark: 6368}
+  "GeForce GTX 960": {score: 32, passmark: 6150}
+  "GeForce GTX 1050 3GB": {score: 26, passmark: 5119}
+  "GeForce GTX 1050": {score: 26, passmark: 5056}
+  "GeForce GTX 750 Ti": {score: 20, passmark: 3900}
+  "GeForce GTX 560 Ti": {score: 16, passmark: 3086}
+  "Radeon RX 550": {score: 14, passmark: 2699}
+  "GeForce GTX 650": {score: 9, passmark: 1754}
+  "GeForce GTX 550 Ti": {score: 8, passmark: 1556}
+  "GeForce GT 440": {score: 4, passmark: 767}
+  "GeForce GT 710": {score: 3, passmark: 616}
+
+cpu:
+  "AMD Ryzen 9 9950X3D": {score: 326, passmark: 70109}
+  "Intel Core Ultra 9 285K": {score: 313, passmark: 67225}
+  "AMD Ryzen 9 9950X": {score: 306, passmark: 65678}
+  "AMD Ryzen 9 7950X3D": {score: 290, passmark: 62304}
+  "AMD Ryzen 9 7950X": {score: 289, passmark: 62115}
+  "Intel Core Ultra 7 265K": {score: 273, passmark: 58565}
+  "Intel Core Ultra 7 265KF": {score: 272, passmark: 58429}
+  "Intel Core i9-14900K": {score: 271, passmark: 58141}
+  "Intel Core i9-14900KF": {score: 270, passmark: 58033}
+  "Intel Core i9-13900K": {score: 270, passmark: 58021}
+  "Intel Core Ultra 9 285": {score: 269, passmark: 57870}
+  "Intel Core i9-13900KF": {score: 267, passmark: 57388}
+  "AMD Ryzen 9 9900X": {score: 253, passmark: 54273}
+  "Intel Core i7-14700KF": {score: 241, passmark: 51888}
+  "Intel Core i7-14700K": {score: 241, passmark: 51884}
+  "AMD Ryzen 9 7900X": {score: 238, passmark: 51204}
+  "AMD Ryzen 9 7900X3D": {score: 234, passmark: 50197}
+  "Intel Core i9-13900F": {score: 224, passmark: 48037}
+  "Intel Core i7-13700K": {score: 212, passmark: 45565}
+  "Intel Core i7-13700KF": {score: 212, passmark: 45485}
+  "AMD Ryzen 9 5950X": {score: 210, passmark: 45227}
+  "Intel Core Ultra 5 245KF": {score: 200, passmark: 43041}
+  "Intel Core Ultra 5 245K": {score: 200, passmark: 42988}
+  "AMD Ryzen 7 9850X3D": {score: 192, passmark: 41309}
+  "Intel Core i7-14700F": {score: 192, passmark: 41229}
+  "Intel Core i9-12900K": {score: 191, passmark: 41085}
+  "Intel Core i7-14700": {score: 187, passmark: 40153}
+  "AMD Ryzen 7 9800X3D": {score: 186, passmark: 39911}
+  "AMD Ryzen 9 5900X": {score: 181, passmark: 38880}
+  "Intel Core i5-14600K": {score: 178, passmark: 38336}
+  "Intel Core i5-14600KF": {score: 178, passmark: 38216}
+  "Intel Core i7-13700F": {score: 175, passmark: 37697}
+  "Intel Core i5-13600K": {score: 174, passmark: 37427}
+  "Intel Core i5-13600KF": {score: 174, passmark: 37285}
+  "AMD Ryzen 7 9700X": {score: 172, passmark: 36912}
+  "Intel Core i7-13700": {score: 167, passmark: 35797}
+  "AMD Ryzen 7 7700X": {score: 165, passmark: 35470}
+  "AMD Ryzen 7 7700": {score: 160, passmark: 34305}
+  "AMD Ryzen 7 7800X3D": {score: 160, passmark: 34280}
+  "Intel Core i7-12700K": {score: 159, passmark: 34222}
+  "Intel Core i7-12700KF": {score: 158, passmark: 33869}
+  "AMD Ryzen 9 3900X": {score: 151, passmark: 32463}
+  "Intel Core Ultra 5 230F": {score: 150, passmark: 32157}
+  "Intel Core Ultra 5 225F": {score: 144, passmark: 30923}
+  "AMD Ryzen 7 8700F": {score: 143, passmark: 30818}
+  "Intel Core i5-13500": {score: 142, passmark: 30620}
+  "Intel Core i5-14500": {score: 142, passmark: 30437}
+  "Intel Core Ultra 5 225": {score: 141, passmark: 30376}
+  "Intel Core i7-12700F": {score: 140, passmark: 30131}
+  "AMD Ryzen 5 9600X": {score: 140, passmark: 30004}
+  "Intel Core i7-12700": {score: 138, passmark: 29727}
+  "AMD Ryzen 5 7600X": {score: 131, passmark: 28252}
+  "AMD Ryzen 7 5800XT": {score: 130, passmark: 28022}
+  "AMD Ryzen 7 5800X": {score: 129, passmark: 27649}
+  "Intel Core i5-12600KF": {score: 128, passmark: 27496}
+  "AMD Ryzen 5 7600": {score: 125, passmark: 26961}
+  "AMD Ryzen 7 5700X": {score: 123, passmark: 26536}
+  "AMD Ryzen 5 7500F": {score: 123, passmark: 26486}
+  "AMD Ryzen 5 7600X3D": {score: 120, passmark: 25845}
+  "Intel Core i5-14400F": {score: 118, passmark: 25384}
+  "AMD Ryzen 5 7500X3D": {score: 116, passmark: 25021}
+  "Intel Core i5-14400": {score: 116, passmark: 24933}
+  "Intel Core i5-13400F": {score: 116, passmark: 24869}
+  "Intel Core i9-11900KF": {score: 114, passmark: 24501, unsure: true, passmark_name: "Intel Core i9-11900KF @ 3.50GHz"}
+  "AMD Ryzen 5 8400F": {score: 113, passmark: 24352}
+  "Intel Core i7-11700K": {score: 113, passmark: 24304, unsure: true, passmark_name: "Intel Core i7-11700K @ 3.60GHz"}
+  "AMD Ryzen 7 5700G": {score: 113, passmark: 24203}
+  "Intel Core i5-13400": {score: 111, passmark: 23898}
+  "AMD Ryzen 7 3700X": {score: 104, passmark: 22373}
+  "Intel Core i9-11900": {score: 104, passmark: 22334, unsure: true, passmark_name: "Intel Core i9-11900 @ 2.50GHz"}
+  "Intel Core i9-10900K": {score: 103, passmark: 22206, unsure: true, passmark_name: "Intel Core i9-10900K @ 3.70GHz"}
+  "Intel Core i9-10900KF": {score: 103, passmark: 22126, unsure: true, passmark_name: "Intel Core i9-10900KF @ 3.70GHz"}
+  "AMD Ryzen 5 5600X": {score: 102, passmark: 21820}
+  "AMD Ryzen 5 5600": {score: 100, passmark: 21489}
+  "AMD Ryzen 5 8500G": {score: 99, passmark: 21343}
+  "Intel Core i7-11700F": {score: 97, passmark: 20747, unsure: true, passmark_name: "Intel Core i7-11700F @ 2.50GHz"}
+  "Intel Core i7-11700": {score: 96, passmark: 20564, unsure: true, passmark_name: "Intel Core i7-11700 @ 2.50GHz"}
+  "AMD Ryzen 5 5600GT": {score: 93, passmark: 20075}
+  "Intel Core i9-10900F": {score: 91, passmark: 19650, unsure: true, passmark_name: "Intel Core i9-10900F @ 2.80GHz"}
+  "AMD Ryzen 5 5600G": {score: 91, passmark: 19614}
+  "Intel Core i5-12400F": {score: 91, passmark: 19516}
+  "AMD Ryzen 5 5500": {score: 90, passmark: 19246}
+  "Intel Core i5-12400": {score: 88, passmark: 18838}
+  "Intel Core i7-10700KF": {score: 85, passmark: 18260, unsure: true, passmark_name: "Intel Core i7-10700KF @ 3.80GHz"}
+  "AMD Ryzen 5 3600X": {score: 84, passmark: 18108}
+  "Intel Core i9-9900KF": {score: 84, passmark: 17994, unsure: true, passmark_name: "Intel Core i9-9900KF @ 3.60GHz"}
+  "AMD Ryzen 5 3600": {score: 82, passmark: 17643}
+  "AMD Ryzen 7 2700X": {score: 81, passmark: 17407}
+  "Intel Core i5-11500": {score: 79, passmark: 17049, unsure: true, passmark_name: "Intel Core i5-11500 @ 2.70GHz"}
+  "Intel Core i5-11400F": {score: 78, passmark: 16864, unsure: true, passmark_name: "Intel Core i5-11400F @ 2.60GHz"}
+  "Intel Core Ultra 5 125U": {score: 77, passmark: 16628}
+  "Intel Core i7-10700F": {score: 75, passmark: 16081, unsure: true, passmark_name: "Intel Core i7-10700F @ 2.90GHz"}
+  "Intel Core i7-10700": {score: 74, passmark: 15961, unsure: true, passmark_name: "Intel Core i7-10700 @ 2.90GHz"}
+  "AMD Ryzen 7 2700": {score: 72, passmark: 15575}
+  "Intel Core i3-14100F": {score: 72, passmark: 15401}
+  "Intel Core i3-14100": {score: 70, passmark: 15097}
+  "Intel Core i7-9700K": {score: 67, passmark: 14397, unsure: true, passmark_name: "Intel Core i7-9700K @ 3.60GHz"}
+  "Intel Core i5-10600K": {score: 66, passmark: 14236, unsure: true, passmark_name: "Intel Core i5-10600K @ 4.10GHz"}
+  "Intel Core i3-13100": {score: 66, passmark: 14120}
+  "Intel Core i5-10600KF": {score: 66, passmark: 14098, unsure: true, passmark_name: "Intel Core i5-10600KF @ 4.10GHz"}
+  "Intel Core i3-12100F": {score: 65, passmark: 13949}
+  "Intel Core i7-9700": {score: 61, passmark: 13165, unsure: true, passmark_name: "Intel Core i7-9700 @ 3.00GHz"}
+  "AMD Ryzen 5 2600": {score: 61, passmark: 13117}
+  "Intel Core i5-10500": {score: 60, passmark: 12864, unsure: true, passmark_name: "Intel Core i5-10500 @ 3.10GHz"}
+  "Intel Core i7-8700": {score: 59, passmark: 12731, unsure: true, passmark_name: "Intel Core i7-8700 @ 3.20GHz"}
+  "Intel Core i3-12100": {score: 58, passmark: 12547}
+  "AMD Ryzen 5 1600": {score: 57, passmark: 12239}
+  "Intel Core i5-10400F": {score: 56, passmark: 12092, unsure: true, passmark_name: "Intel Core i5-10400F @ 2.90GHz"}
+  "Intel Core i5-9600K": {score: 50, passmark: 10653, unsure: true, passmark_name: "Intel Core i5-9600K @ 3.70GHz"}
+  "Intel Core i5-8600K": {score: 47, passmark: 10132, unsure: true, passmark_name: "Intel Core i5-8600K @ 3.60GHz"}
+  "Intel Core i7-7700K": {score: 45, passmark: 9632, unsure: true, passmark_name: "Intel Core i7-7700K @ 4.20GHz"}
+  "Intel Core i5-8500": {score: 44, passmark: 9499, unsure: true, passmark_name: "Intel Core i5-8500 @ 3.00GHz"}
+  "Intel Core i5-9400F": {score: 44, passmark: 9463, unsure: true, passmark_name: "Intel Core i5-9400F @ 2.90GHz"}
+  "Intel Core i5-9400": {score: 44, passmark: 9350, unsure: true, passmark_name: "Intel Core i5-9400 @ 2.90GHz"}
+  "Intel Core i5-8400": {score: 43, passmark: 9236, unsure: true, passmark_name: "Intel Core i5-8400 @ 2.80GHz"}
+  "Intel Core i7-6700K": {score: 42, passmark: 8935, unsure: true, passmark_name: "Intel Core i7-6700K @ 4.00GHz"}
+  "Intel Core i3-10105F": {score: 41, passmark: 8859, unsure: true, passmark_name: "Intel Core i3-10105F @ 3.70GHz"}
+  "AMD Ryzen 5 2400G": {score: 41, passmark: 8706}
+  "Intel Core i3-10100F": {score: 40, passmark: 8702, unsure: true, passmark_name: "Intel Core i3-10100F @ 3.60GHz"}
+  "Intel Core i7-7700": {score: 40, passmark: 8635, unsure: true, passmark_name: "Intel Core i7-7700 @ 3.60GHz"}
+  "Intel Core i7-6700": {score: 37, passmark: 8033, unsure: true, passmark_name: "Intel Core i7-6700 @ 3.40GHz"}
+  "AMD Ryzen 5 1400": {score: 36, passmark: 7748}
+  "Intel Core i7-4770": {score: 33, passmark: 7070, unsure: true, passmark_name: "Intel Core i7-4770 @ 3.40GHz"}
+  "Intel Pentium Gold G7400": {score: 31, passmark: 6701}
+  "Intel Core i3-9100F": {score: 31, passmark: 6701, unsure: true, passmark_name: "Intel Core i3-9100F @ 3.60GHz"}
+  "Intel Core i3-9100": {score: 31, passmark: 6632, unsure: true, passmark_name: "Intel Core i3-9100 @ 3.60GHz"}
+  "Intel Core i3-8100": {score: 28, passmark: 6053, unsure: true, passmark_name: "Intel Core i3-8100 @ 3.60GHz"}
+  "Intel Core i5-7500": {score: 28, passmark: 6044, unsure: true, passmark_name: "Intel Core i5-7500 @ 3.40GHz"}
+  "AMD Ryzen 3 2200GE": {score: 28, passmark: 5966}
+  "Intel Core i5-6500": {score: 26, passmark: 5597, unsure: true, passmark_name: "Intel Core i5-6500 @ 3.20GHz"}
+  "Intel Core i5-7400": {score: 26, passmark: 5482, unsure: true, passmark_name: "Intel Core i5-7400 @ 3.00GHz"}
+  "Intel Core i5-6400": {score: 24, passmark: 5183, unsure: true, passmark_name: "Intel Core i5-6400 @ 2.70GHz"}
+  "Intel Core i5-4460": {score: 23, passmark: 4929, unsure: true, passmark_name: "Intel Core i5-4460 @ 3.20GHz"}
+  "Intel Core i5-3550": {score: 22, passmark: 4794, unsure: true, passmark_name: "Intel Core i5-3550 @ 3.30GHz"}
+  "Intel Core i5-3470": {score: 22, passmark: 4653, unsure: true, passmark_name: "Intel Core i5-3470 @ 3.20GHz"}
+  "Intel Core i3-6100": {score: 19, passmark: 4085, unsure: true, passmark_name: "Intel Core i3-6100 @ 3.70GHz"}
+  "Intel Pentium Gold G6405": {score: 18, passmark: 3856, unsure: true, passmark_name: "Intel Pentium Gold G6405 @ 4.10GHz"}
+  "Intel Core i3-4170": {score: 17, passmark: 3582, unsure: true, passmark_name: "Intel Core i3-4170 @ 3.70GHz"}
+  "Intel Pentium G4400": {score: 12, passmark: 2568, unsure: true, passmark_name: "Intel Pentium G4400 @ 3.30GHz"}
+  "Intel Core i3-3220": {score: 11, passmark: 2279, unsure: true, passmark_name: "Intel Core i3-3220 @ 3.30GHz"}
+  "Intel Celeron G3930": {score: 10, passmark: 2256, unsure: true, passmark_name: "Intel Celeron G3930 @ 2.90GHz"}
+  "Intel Pentium G2020": {score: 8, passmark: 1687, unsure: true, passmark_name: "Intel Pentium G2020 @ 2.90GHz"}

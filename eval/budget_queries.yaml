@@ -1,0 +1,9 @@
+# Budget-aware picking evaluation, run by `higgs eval-budget` (src/higgs_agent/search/budget.py).
+# Each entry is a request; the report shows the detected intent, the budget in GEL, the
+# "Best within budget" and "Best value" picks. Whether a person would agree is judged by
+# hand in eval/budget_results.md (below the generated table).
+- query: "best GPU under 2000 GEL"
+- query: "RTX under 700$"
+- query: "საუკეთესო ვიდეო ბარათი 1500 ლარამდე"
+- query: "cheapest GPU"
+- query: "processor for 300 euro"
