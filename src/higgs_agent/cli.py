@@ -12,6 +12,7 @@ Commands so far (more arrive with later milestones):
   eval        run eval/queries.yaml through the search and report the hit rate
   web         start the parts finder web page (FastAPI, http://127.0.0.1:8765)
   find        search the catalog for a request, fall back to the web, show a table (demo)
+  ask         ask the agent: it searches, maybe the web, checks the price, recommends one
   fixture     save a product page as a regression-test fixture (development helper)
 
 Built with typer: each function below is a command, and its parameters become options.
@@ -20,8 +21,10 @@ Pipeline position: the user-facing entry point to every stage.
 
 from __future__ import annotations
 
+import asyncio
 import gzip
 import logging
+import time
 from collections import Counter
 from typing import Annotated
 
@@ -334,6 +337,49 @@ def find(
     if ai:
         typer.echo("\nAI recommendation (qwen3:8b, based only on the table above):")
         typer.echo(ai_recommendation(request, result.products))
+
+
+@app.command()
+def ask(
+    request: Annotated[str, typer.Argument(help='What you need, e.g. "RTX 5060 under 2000 GEL"')],
+    web: Annotated[
+        bool, typer.Option("--web/--no-web", help="Let the agent search the web")
+    ] = WEB_SEARCH_ENABLED,
+    verbose: bool = False,
+) -> None:
+    """Ask the agent (agent/graph.py): qwen3:8b decides which tools to call; each call is
+    printed as it happens, then the recommendation with its link."""
+    _setup_logging(verbose, quiet_console=True)
+    from higgs_agent.agent.graph import AGENT_MAX_TOKENS, run_agent  # loads LangGraph
+    from higgs_agent.agent.tools import default_toolbox, describe
+
+    async def run() -> None:
+        """Consume the agent's events and print them."""
+        started = time.monotonic()
+        llm = make_local_llm(num_predict=AGENT_MAX_TOKENS)
+        async for event in run_agent(request, llm=llm, toolbox=default_toolbox(web_enabled=web)):
+            if event["type"] == "model":
+                typer.echo(f"  (model {event['seconds']:.1f} s)")
+            elif event["type"] == "tool_start":
+                args = ", ".join(f"{k}={v!r}" for k, v in event["args"].items() if v is not None)
+                by = " [by the app]" if event["by"] == "code" else ""
+                typer.echo(f"  {event['n']}. {event['name']}({args}){by}")
+            elif event["type"] == "tool_done":
+                typer.echo(f"     -> {describe(event)} ({event['seconds']:.1f} s)")
+            elif event["type"] == "answer":
+                result = event["answer"]
+                typer.echo("\n" + result.text)
+                if result.product is not None:
+                    typer.echo(result.product.url)
+        typer.echo(f"\n({time.monotonic() - started:.1f} s)")
+
+    try:
+        asyncio.run(run())
+    except Exception as e:
+        from higgs_agent.ai_pick import ai_unavailable
+
+        typer.echo(ai_unavailable(e))
+        raise typer.Exit(1) from e
 
 
 @app.command()

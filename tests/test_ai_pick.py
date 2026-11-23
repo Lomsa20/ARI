@@ -109,6 +109,17 @@ def test_claims_are_checked_against_the_facts(gpus, pick, counts, expected):
     assert result.reason == expected
 
 
+def test_only_in_stock_needs_the_others_known_out_of_stock(gpus):
+    """ "The only one in stock" holds when every other product is known to be out of stock;
+    unknown stock doesn't count as out (the agent's live check marks one product in stock
+    while the others are still unknown)."""
+    gpus[0].in_stock = True
+    pick = PickingChat(Pick(product=1, reason="only_in_stock"))
+    assert structured_pick(pick, "RTX 5060", gpus).reason == "best_match"  # 2 and 3 unknown
+    gpus[1].in_stock = gpus[2].in_stock = False
+    assert structured_pick(pick, "RTX 5060", gpus).reason == "only_in_stock"
+
+
 def test_cheapest_switches_to_the_real_cheapest(gpus):
     """The model says "cheapest" but names the 1,599 card: code switches to the real lowest
     in-stock price (1,549; the 1,499 card is out of stock), and the sentence names it."""

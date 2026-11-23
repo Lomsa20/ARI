@@ -1,32 +1,30 @@
-"""Tests for web/app.py: the parts finder API, with an in-memory catalog, a fake web search
-and a fake streaming LLM (no network, no Ollama)."""
+"""Tests for web/app.py: the parts finder API, with an in-memory catalog, a fake web search,
+a scripted agent model and canned store pages (no network, no Ollama)."""
 
 import json
 
 import pytest
+import requests
 from fastapi.testclient import TestClient
-from langchain_core.messages import AIMessageChunk
+from test_agent import ScriptedChat, page, say, tool_call
 from test_keyword import product
 
 from higgs_agent.catalog import db
+from higgs_agent.scrapers.http import Page
 from higgs_agent.search.web import WebSearchUnavailable
 from higgs_agent.web.app import create_app, normalize_domain
 
 
-class FakeStreamingLLM:
-    """Stands in for ChatOllama: astream() yields canned pieces and records the prompt."""
+class FailingChat:
+    """A chat model whose every call fails, like an unreachable Ollama."""
 
-    def __init__(self, pieces, fail=False):
-        """pieces: the text chunks to stream; fail: raise like an unreachable Ollama."""
-        self.pieces, self.fail, self.prompts = pieces, fail, []
+    def bind_tools(self, tools):
+        """Like LangChain; the returned runnable fails when called."""
+        return self
 
-    async def astream(self, messages):
-        """Yield the pieces as LangChain message chunks."""
-        self.prompts.append(messages)
-        if self.fail:
-            raise ConnectionError("connection refused")
-        for piece in self.pieces:
-            yield AIMessageChunk(content=piece)
+    async def ainvoke(self, messages):
+        """Fail like a refused connection."""
+        raise ConnectionError("connection refused")
 
 
 @pytest.fixture
@@ -59,13 +57,22 @@ def shop(catalog):
     return catalog
 
 
-def client(shop, llm=None, web=None):
-    """A test client for an app wired to the test catalog and fakes."""
+def client(shop, llm=None, web=None, pages=None):
+    """A test client for an app wired to the test catalog and fakes. llm: the agent's
+    model (default: answers "nothing fits"); pages: url -> HTML for its price checks."""
+
+    def fetch_page(url):
+        """A canned store page, or a connection error."""
+        if url not in (pages or {}):
+            raise requests.ConnectionError("connection refused")
+        return Page(url=url, text=pages[url])
+
     app = create_app(
         connect=lambda: shop,
         web_search=web or (lambda query, conn=None: []),
-        make_llm=lambda: llm or FakeStreamingLLM(["Take [1]", "."]),
+        make_llm=lambda: llm or ScriptedChat(say('{"product": 0, "reason": "none_fits"}')),
         vectors=None,
+        fetch_page=fetch_page,
     )
     return TestClient(app)
 
@@ -117,50 +124,84 @@ def test_search_filters_and_price_sort(shop):
     assert over["kind"] == "over_budget" and over["message"]["params"]["cheapest"] == 1549.0
 
 
-def test_stream_good_match_skips_the_web_and_streams_the_ai(shop):
-    """Catalog has good matches: no web search; AI tokens cite cards by number."""
-    llm = FakeStreamingLLM(["Take ", "[1]", "."])
+def test_stream_shows_each_tool_call_and_the_answer(shop):
+    """Good catalog matches: the agent searches and price-checks; each call is an event as
+    it starts and ends, the web is never searched, and ai_done carries the sentence, the
+    card id for each product number ([n] -> card) and the store link of the pick."""
+    cheapest = shop.execute("SELECT url FROM products WHERE store = 'comphouse.ge'").fetchone()[0]
+    chat = ScriptedChat(
+        tool_call("search_catalog", query="RTX 5060"), tool_call("check_price", url=cheapest)
+    )
     web_calls = []
-    c = client(shop, llm=llm, web=lambda q, conn=None: web_calls.append(q) or [])
+    c = client(shop, llm=chat, web=lambda q, conn=None: web_calls.append(q) or [],
+               pages={cheapest: page("MSI RTX 5060", 1549)})  # fmt: skip
     stream = events(c.get("/api/stream", params={"q": "RTX 5060"}).text)
     names = [name for name, _ in stream]
-    assert names == ["ai_start", "ai_token", "ai_token", "ai_token", "ai_done", "done"]
+    assert names == [
+        "ai_start",
+        "tool_start",
+        "tool_done",
+        "tool_start",
+        "tool_done",
+        "ai_done",
+        "done",
+    ]
     assert web_calls == []
-    refs = stream[0][1]["refs"]
-    assert len(refs) == 2 and all(r.startswith("g-") for r in refs)
-    assert stream[-2][1]["text"] == "Take [1]."
-    # The prompt lists exactly the cards' products, numbered, and asks for [n] citations.
-    system, human = llm.prompts[0]
-    assert (
-        "square brackets" in system.content
-        and "1. " in human.content
-        and "3. " not in human.content
-    )
+    data = dict(stream)
+    assert stream[1][1] == {
+        "n": 1,
+        "name": "search_catalog",
+        "args": {"query": "RTX 5060"},
+        "by": "model",
+    }
+    assert stream[2][1]["status"] == "ok" and stream[2][1]["detail"]["good"] == 2
+    done = data["ai_done"]
+    assert len(done["refs"]) == 2 and all(r.startswith("g-") for r in done["refs"])
+    assert done["link"] == {"url": cheapest, "store": "comphouse.ge"}
+    assert done["text"].startswith("[1] ") and "Price checked" in done["text"]
 
 
-def test_stream_falls_back_to_the_web_and_labels_it(shop):
-    """No catalog match: web cards arrive as 'web' and are offered to the AI too."""
+def test_stream_agent_web_search_fills_the_web_section(shop):
+    """No catalog match: the agent calls search_web; its products become the "From the
+    web" cards (w-0, ...) and the answer's [1] points at the web card."""
     found = [product("ESP32 DevKit", 25.0, store="edisonstore.ge", source="web")]
-    c = client(shop, web=lambda q, conn=None: found)
+    chat = ScriptedChat(
+        tool_call("search_catalog", query="ESP32 devkit"),
+        tool_call("search_web", query="ESP32 devkit"),
+        say('{"product": 1, "reason": "best_match"}'),
+    )
+    c = client(shop, llm=chat, web=lambda q, conn=None: found)
     stream = events(c.get("/api/stream", params={"q": "ESP32 devkit"}).text)
+    names = [name for name, _ in stream]
+    assert names.index("web_start") < names.index("web") < names.index("ai_done")
     web = dict(stream)["web"]
-    assert web["status"] == "ok" and web["cards"][0]["offers"][0]["source"] == "web"
-    assert dict(stream)["ai_start"]["refs"] == ["w-0"]
+    assert web["status"] == "ok" and web["cards"][0]["id"] == "w-0"
+    assert web["cards"][0]["offers"][0]["source"] == "web"
+    assert dict(stream)["ai_done"]["refs"] == ["w-0"]
 
 
-def test_stream_reports_unavailable_web_and_ai(shop):
-    """Failures are events with a reason, never a broken page."""
+def test_stream_without_the_model_reports_it_and_uses_the_code_rule(shop):
+    """Ollama down: ai_error with a reason, then the code's own rule decides about the
+    web (only when the catalog has no good match). Never a broken page."""
 
     def failing(query, conn=None):
         """Fail like ddgs when every search engine refuses."""
         raise WebSearchUnavailable("search failed: No results found.")
 
-    c = client(shop, llm=FakeStreamingLLM([], fail=True), web=failing)
+    c = client(shop, llm=FailingChat(), web=failing)
     stream = dict(events(c.get("/api/stream", params={"q": "qqqzzz"}).text))
-    assert stream["web"] == {"status": "unavailable", "reason": "search failed: No results found."}
-    assert "ai_start" not in stream  # nothing to recommend
-    stream = dict(events(c.get("/api/stream", params={"q": "RTX 5060"}).text))
     assert stream["ai_error"]["reason"].startswith("AI recommendation unavailable")
+    assert stream["web"] == {"status": "unavailable", "reason": "search failed: No results found."}
+    stream = dict(events(c.get("/api/stream", params={"q": "RTX 5060"}).text))
+    assert "ai_error" in stream and "web" not in stream
+
+
+def test_stream_with_the_ai_off_uses_the_code_rule(shop):
+    """ai=false: no agent; web results only because the catalog has no good match."""
+    found = [product("ESP32 DevKit", 25.0, store="edisonstore.ge", source="web")]
+    c = client(shop, web=lambda q, conn=None: found)
+    stream = events(c.get("/api/stream", params={"q": "ESP32 devkit", "ai": "false"}).text)
+    assert [name for name, _ in stream] == ["web_start", "web", "done"]
 
 
 @pytest.mark.parametrize(
@@ -245,31 +286,3 @@ def test_most_stores_sort_and_clean_titles(catalog):
     data = client(catalog).get("/api/search", params={"category": "power", "sort": "stores"}).json()
     assert data["cards"][0]["stores"] == 3 and len(data["cards"][0]["offers"]) == 3
     assert data["cards"][1]["name"] == "Generic charger"
-
-
-def test_stream_structured_pick_sends_one_sentence(shop):
-    """A model with structured output: ai_start, then ai_done with the template sentence
-    (no token stream, no free-text call); the reason code goes along for the page."""
-    from higgs_agent.ai_pick import Pick
-
-    class Structured(FakeStreamingLLM):
-        """Streams nothing; its structured output picks product 1 as the best match."""
-
-        def with_structured_output(self, schema, method=None):
-            """The structured runnable: ainvoke returns a canned Pick."""
-
-            class Runner:
-                """Returns the canned pick."""
-
-                async def ainvoke(self, messages):
-                    """Pick product 1."""
-                    return Pick(product=1, reason="best_match")
-
-            return Runner()
-
-    stream = events(
-        client(shop, llm=Structured([])).get("/api/stream", params={"q": "RTX 5060"}).text
-    )
-    assert [name for name, _ in stream] == ["ai_start", "ai_done", "done"]
-    done = dict(stream)["ai_done"]
-    assert done["reason"] == "best_match" and done["text"].startswith("[1] ")

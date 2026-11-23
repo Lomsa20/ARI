@@ -29,7 +29,6 @@ import logging
 import re
 import sqlite3
 from collections.abc import AsyncIterator, Callable
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
@@ -39,27 +38,22 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from higgs_agent.ai_pick import (
-    ai_messages,
-    ai_unavailable,
-    make_local_llm,
-    strip_think,
-    structured_pick_async,
-)
+from higgs_agent.agent.graph import AGENT_MAX_TOKENS, run_agent
+from higgs_agent.agent.tools import CHECK_TIMEOUT_S, Found, Toolbox
+from higgs_agent.ai_pick import ai_unavailable, make_local_llm
 from higgs_agent.catalog import db
 from higgs_agent.catalog.categories import OUT_OF_SCOPE_CATEGORY, TAXONOMY
-from higgs_agent.catalog.grouping import MATCH_KEY_SQL, group_members, match_keys
+from higgs_agent.catalog.grouping import MATCH_KEY_SQL, Card, group_products
 from higgs_agent.catalog.models import Product
 from higgs_agent.catalog.normalize import display_name
 from higgs_agent.config import (
-    AI_MAX_TOKENS,
-    AI_PRODUCTS,
     LOCAL_LLM_KEEP_ALIVE,
     LOCAL_LLM_MODEL,
     OLLAMA_URL,
     WEB_SEARCH_ENABLED,
     load_stores,
 )
+from higgs_agent.scrapers.http import Page, PoliteClient
 from higgs_agent.search.hybrid import HybridResult, VectorSearch, hybrid_search
 from higgs_agent.search.keyword import Filters, filter_sql
 from higgs_agent.search.web import WebSearchUnavailable, search_web
@@ -90,63 +84,7 @@ _MODEL_CODE = re.compile(r"^(?=.*[A-Za-z])(?=.*\d)[\w./-]{5,}$")
 _DOMAIN = re.compile(r"^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$")
 
 
-# ===== Grouping: one card per product, one row per store =====
-@dataclass
-class Card:
-    """One result card: a product and every store that sells it (same group_key)."""
-
-    id: str  # stable id for the page ("g-" + group key or product id)
-    product: Product  # the product the search matched (its name and category are shown)
-    offers: list[Product] = field(default_factory=list)  # one per store, cheapest first
-    signals: list[str] = field(default_factory=list)  # which searches found it
-
-    @property
-    def best(self) -> Product:
-        """The offer to recommend: cheapest in-stock one with a known price, else the first."""
-        priced = [o for o in self.offers if o.price_gel is not None and o.in_stock is not False]
-        return min(priced, key=lambda o: o.price_gel) if priced else self.offers[0]
-
-
-def _offer_key(product: Product) -> tuple:
-    """Sort key for a card's rows: in-stock first, then cheapest, unknown prices last."""
-    return (product.in_stock is False, product.price_gel is None, product.price_gel or 0.0)
-
-
-def group_products(conn: sqlite3.Connection, hits: list[tuple[Product, list[str]]]) -> list[Card]:
-    """Group search hits into cards, adding the other stores that sell the same product.
-
-    Products share a card when they are the same product across stores: the cross-store
-    group from catalog/grouping.py (`higgs regroup`), else the strict group_key. A card has
-    at most ONE row per store: two listings of one store in a group are variants (an HDMI
-    cable series "HD104" in 1 m and 5 m), so the second gets its own card. The other
-    stores' offers come from the catalog even when the search didn't rank them, so every
-    card shows the full price comparison. Read-only.
-    """
-    keys_of = match_keys(conn, [p.id for p, _ in hits])
-    cards: dict[str, Card] = {}
-    for product, signals in hits:
-        key = keys_of.get(product.id, product.id)
-        card = cards.get(key)
-        if card and any(o.url == product.url for o in card.offers):
-            card.signals = sorted(set(card.signals) | set(signals))  # found twice
-            continue
-        if card and any(o.store == product.store for o in card.offers):
-            key = product.id  # the same store again: a variant, so a card of its own
-        cards[key] = Card(id=f"g-{key}"[:80], product=product, offers=[product], signals=signals)
-
-    # The other stores' offers, for all cards at once; cheapest first, so a store with
-    # several listings in a group contributes its cheapest one.
-    members = group_members(conn, list(cards))
-    offers = sorted(((k, db.row_to_product(r)) for k, r in members), key=lambda x: _offer_key(x[1]))
-    for key, offer in offers:
-        card = cards.get(key)
-        if card and all(o.store != offer.store for o in card.offers):
-            card.offers.append(offer)
-    for card in cards.values():
-        card.offers.sort(key=_offer_key)
-    return list(cards.values())
-
-
+# ===== Browsing without a query =====
 def browse_most_stores(
     conn: sqlite3.Connection, filters: Filters, limit: int
 ) -> list[tuple[Product, list[str]]]:
@@ -236,12 +174,14 @@ def create_app(
     *,
     connect: Callable[[], sqlite3.Connection] = db.connect,
     web_search: Callable[..., list[Product]] = search_web,
-    make_llm: Callable[[], Any] = lambda: make_local_llm(num_predict=AI_MAX_TOKENS),
+    make_llm: Callable[[], Any] = lambda: make_local_llm(num_predict=AGENT_MAX_TOKENS),
     vectors: VectorSearch | None | Literal["auto"] = "auto",
     web_enabled: bool = WEB_SEARCH_ENABLED,
+    fetch_page: Callable[[str], Page] | None = None,
 ) -> FastAPI:
     """Build the FastAPI app. The arguments let tests swap in an in-memory catalog, a fake
-    web search, a fake LLM and no vector index, so no test touches the network."""
+    web search, a fake LLM, no vector index and a fake page fetch (the agent's
+    check_price), so no test touches the network."""
     app = FastAPI(title="Parts finder", docs_url=None, redoc_url=None)
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
@@ -364,65 +304,70 @@ def create_app(
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
+    def toolbox_for(filters: Filters) -> Toolbox:
+        """The agent's tools for one question: the page's search (and its filters), the
+        web search, and a polite client for live price checks (agent/tools.py)."""
+        client = PoliteClient(max_retries=1, timeout=CHECK_TIMEOUT_S)
+        return Toolbox(
+            search=lambda query, f: run_search(query, f, "relevance"),
+            web_search=lambda query: web_search(query, conn=connect()),
+            fetch_page=fetch_page or (lambda url: client.fetch(url, use_cache=False)),
+            base_filters=filters,
+            web_enabled=web_enabled,
+        )
+
     async def _events(
         request: Request, q: str, filters: Filters, sort: str, ai: bool
     ) -> AsyncIterator[str]:
-        """The event stream: web (if needed), then the AI pick, then done."""
-        result, cards = await run_in_threadpool(run_search, q, filters, sort)
-        # The AI's candidates: (card id, offer to recommend, number of stores selling it).
-        for_ai: list[tuple[str, Product, int]] = [
-            (c.id, c.best, len({o.store for o in c.offers})) for c in cards[:AI_PRODUCTS]
-        ]
+        """The event stream: the agent's steps and answer; or, without the AI, web results
+        when the catalog has no good match. Then "done"."""
+        if not (ai and q.strip()):
+            async for event in _web_fallback(q, filters, sort):
+                yield event
+            yield _event("done", {})
+            return
 
-        # Step 1: the web, only when the catalog has no good match (same rule as `find`).
-        if q.strip() and not result.good and web_enabled:
-            yield _event("web_start", {})
-            try:
-                found = await run_in_threadpool(
-                    lambda: web_search(result.parsed.search_text, conn=connect())
-                )
-                budget = filters.max_price or result.parsed.max_price
-                if budget is not None:
-                    found = [p for p in found if p.price_gel is not None and p.price_gel <= budget]
-                if not found:
-                    raise WebSearchUnavailable("no store page with product data")
-                web_cards = [Card(id=f"w-{i}", product=p, offers=[p]) for i, p in enumerate(found)]
-                # First for the AI: the catalog had no good match, so these may answer the
-                # request better than its relaxed cards (the AI sees AI_PRODUCTS at most).
-                for_ai = [(c.id, c.product, 1) for c in web_cards] + for_ai
-                yield _event("web", {"status": "ok", "cards": [card_json(c) for c in web_cards]})
-            except WebSearchUnavailable as e:
-                yield _event("web", {"status": "unavailable", "reason": str(e)})
-
-        # Step 2: the AI pick (ai_pick.py): a structured pick turned into a sentence by
-        # code; if that fails, the free-text answer, streamed token by token.
-        if ai and for_ai and q.strip():
-            for_ai = for_ai[:AI_PRODUCTS]
-            ids = [card_id for card_id, _, _ in for_ai]
-            products = [p for _, p, _ in for_ai]
-            counts = [n for _, _, n in for_ai]
-            yield _event("ai_start", {"refs": ids})
-            text = ""
-            try:
-                llm = make_llm()
-                picked = await structured_pick_async(llm, q, products, counts)
-                if picked is not None:
-                    yield _event("ai_done", {"text": picked.text, "reason": picked.reason})
-                    yield _event("done", {})
-                    return
-                messages = ai_messages(q, products, cite=True)
-                # astream: LangChain's async streaming; each chunk is a few characters.
-                async for chunk in llm.astream(messages):
-                    if await request.is_disconnected():
-                        return  # a new search replaced this one: stop the model now
-                    piece = chunk.content if isinstance(chunk.content, str) else ""
-                    text += piece
-                    if piece:
-                        yield _event("ai_token", {"text": piece})
-                yield _event("ai_done", {"text": strip_think(text)})
-            except Exception as e:  # noqa: BLE001 - Ollama down / model missing: say so
-                yield _event("ai_error", {"reason": ai_unavailable(e)})
+        # The agent (agent/graph.py): each tool call is shown as it starts and ends; its
+        # web results become the "From the web" cards; the answer cites products as [n].
+        yield _event("ai_start", {"refs": []})
+        web_searched = False
+        try:
+            async for step in run_agent(q, llm=make_llm(), toolbox=toolbox_for(filters)):
+                if await request.is_disconnected():
+                    return  # a new search replaced this one: closing the stream stops the agent
+                web_searched = web_searched or step.get("name") == "search_web"
+                for name, data in agent_events(step):
+                    yield _event(name, data)
+        except Exception as e:  # noqa: BLE001 - Ollama down / model missing: say so
+            log.info("agent failed: %s", e)
+            yield _event("ai_error", {"reason": ai_unavailable(e)})
+            if not web_searched:  # without the AI, the code rule decides about the web
+                async for event in _web_fallback(q, filters, sort):
+                    yield event
         yield _event("done", {})
+
+    async def _web_fallback(q: str, filters: Filters, sort: str) -> AsyncIterator[str]:
+        """Web results when the catalog has no good match (same rule as `find`); used when
+        the AI is off or failed, so the agent isn't there to decide."""
+        if not q.strip() or not web_enabled:
+            return
+        result, _cards = await run_in_threadpool(run_search, q, filters, sort)
+        if result.good:
+            return
+        yield _event("web_start", {})
+        try:
+            found = await run_in_threadpool(
+                lambda: web_search(result.parsed.search_text, conn=connect())
+            )
+            budget = filters.max_price or result.parsed.max_price
+            if budget is not None:
+                found = [p for p in found if p.price_gel is not None and p.price_gel <= budget]
+            if not found:
+                raise WebSearchUnavailable("no store page with product data")
+            cards = [Card(id=f"w-{i}", product=p, offers=[p]) for i, p in enumerate(found)]
+            yield _event("web", {"status": "ok", "cards": [card_json(c) for c in cards]})
+        except WebSearchUnavailable as e:
+            yield _event("web", {"status": "unavailable", "reason": str(e)})
 
     # ----- "Know a store we're missing?" -----
     @app.post("/api/suggest-store")
@@ -438,6 +383,42 @@ def create_app(
         return {"status": "queued" if added else "already_queued", "domain": domain}
 
     return app
+
+
+def agent_events(step: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+    """One agent event (agent/graph.py) as the page's server-sent events.
+
+    tool_start / tool_done: one line per tool call in the AI panel. search_web also opens
+    the "From the web" section (web_start) and fills it with cards (web). answer: ai_done,
+    with `refs` (the card id for each product number the AI used, so "[n]" can jump to
+    its card) and `link` (the store page of the pick). Model timings are not sent.
+    """
+    kind = step["type"]
+    if kind == "tool_start":
+        data = {k: step[k] for k in ("n", "name", "args", "by")}
+        extra = [("web_start", {})] if step["name"] == "search_web" else []
+        return [("tool_start", data), *extra]
+    if kind == "tool_done":
+        data = {k: step[k] for k in ("n", "name", "by", "status", "seconds", "detail")}
+        events = [("tool_done", data)]
+        if step["name"] == "search_web" and step["status"] == "ok":
+            cards = [
+                Card(id=f.card_id, product=f.product, offers=[f.product]) for f in step["found"]
+            ]
+            events.append(("web", {"status": "ok", "cards": [card_json(c) for c in cards]}))
+        elif step["name"] == "search_web" and step["status"] == "failed":
+            events.append(("web", {"status": "unavailable", "reason": step["detail"]["reason"]}))
+        return events
+    if kind == "answer":
+        found: list[Found] = step["found"]
+        pick = step["answer"].product
+        link = {"url": pick.url, "store": pick.store} if pick is not None else None
+        return [(
+            "ai_done",
+            {"text": step["answer"].text, "reason": step["answer"].reason,
+             "refs": [f.card_id for f in found], "link": link},
+        )]  # fmt: skip
+    return []  # "model" events: timings for logs and measurements only
 
 
 def _event(name: str, data: dict[str, Any]) -> str:

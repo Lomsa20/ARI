@@ -1,6 +1,7 @@
 """The AI pick: the local model chooses a product, code writes the sentence.
 
-Used by the web page (the "AI pick" panel) and by `higgs find --ai`.
+Used by `higgs find --ai`; the agent (agent/graph.py, the web page's AI panel and
+`higgs ask`) reuses its fact checks and sentence templates.
 
 How one pick works:
   1. The model (qwen3:8b in Ollama, thinking off) sees the request and the first
@@ -133,7 +134,8 @@ PICK_PROMPT = (
 )
 
 # Sentence templates. {n} becomes "[n]" (a link on the web page); name, price and store
-# come from the catalog. "{web}" adds the unverified-web warning when it applies.
+# come from the catalog. "{web}" adds the unverified-web warning when it applies;
+# "checked" and "out_now" end the agent's sentence after a live price check.
 TEMPLATES: dict[str, dict[str, str]] = {
     "en": {
         "best_match": "[{n}] {name} is the best match for your request: {price} at {store}.{web}",
@@ -143,6 +145,8 @@ TEMPLATES: dict[str, dict[str, str]] = {
         "exact_part": "[{n}] {name} is the exact part you asked for: {price} at {store}.{web}",
         "none_fits": "None of these products fits your request well. Try other words or remove a filter.",
         "web": " It comes from a web search and is not verified.",
+        "checked": " Price checked on the store's page just now.",
+        "out_now": " The store's page now says it is out of stock.",
     },
     "ka": {
         "best_match": "[{n}] {name} ყველაზე კარგად შეესაბამება თქვენს მოთხოვნას: {price}, {store}.{web}",
@@ -152,6 +156,8 @@ TEMPLATES: dict[str, dict[str, str]] = {
         "exact_part": "[{n}] {name} ზუსტად ის ნაწილია, რომელიც მოითხოვეთ: {price}, {store}.{web}",
         "none_fits": "ჩამოთვლილთაგან არცერთი პროდუქტი კარგად არ შეესაბამება მოთხოვნას. სცადეთ სხვა სიტყვები ან მოხსენით ფილტრი.",
         "web": " ეს ინტერნეტ-ძიების შედეგია და გადამოწმებული არ არის.",
+        "checked": " ფასი ახლახან შემოწმდა მაღაზიის საიტზე.",
+        "out_now": " მაღაზიის საიტის მიხედვით, ახლა მარაგში არ არის.",
     },
 }  # fmt: skip
 
@@ -174,6 +180,42 @@ def pick_messages(
     return [SystemMessage(PICK_PROMPT), HumanMessage(f"Request: {request}\n\nProducts:\n{listing}")]
 
 
+def supported_reasons(
+    index: int, request: str, shown: list[Product], store_counts: list[int] | None
+) -> dict[str, bool]:
+    """Which checkable reason codes the facts support for shown[index] (0-based).
+
+    best_match is the model's judgement and isn't in the result; none_fits never applies
+    to a product. Read-only.
+    """
+    chosen = shown[index]
+    counts = store_counts[: len(shown)] if store_counts else []
+    mine = counts[index] if counts else 0
+    # The chosen product's codes: its part numbers plus codes in its name (edisonstore.ge's
+    # "ბიპოლარური NPN ტრანზისტორი BC547" has BC547 only in the name).
+    codes = set(chosen.part_numbers_normalized)
+    codes |= {normalize_part_number(c) for c in part_numbers_in_text(chosen.name)}
+    # Prices of the in-stock (or unknown-stock) products: "cheapest" compares among these.
+    priced = [p.price_gel for p in shown if p.price_gel is not None and p.in_stock is not False]
+    return {
+        "exact_part": bool(set(query_part_numbers(request)) & codes),
+        # Every other product known to be out of stock: unknown stock (None) isn't "out",
+        # and the agent's live check marks one product in stock while others are unknown.
+        "only_in_stock": (
+            chosen.in_stock is True
+            and len(shown) > 1
+            and all(p.in_stock is False for i, p in enumerate(shown) if i != index)
+        ),
+        "cheapest": (
+            chosen.price_gel is not None
+            and chosen.in_stock is not False
+            and len(priced) >= 2  # "the cheapest" of one product says nothing
+            and chosen.price_gel == min(priced)
+        ),
+        "most_stores": mine >= 2 and mine == max(counts, default=0),
+    }
+
+
 def resolve_pick(
     pick: Pick, request: str, shown: list[Product], store_counts: list[int] | None
 ) -> tuple[int, Reason]:
@@ -193,22 +235,58 @@ def resolve_pick(
         ]
         # min() of (price, index) pairs: the lowest price, the first one on a tie.
         return (min(priced)[1], "cheapest") if priced else (pick.product - 1, "best_match")
-    chosen = shown[pick.product - 1]
-    counts = store_counts[: len(shown)] if store_counts else []
-    mine = counts[pick.product - 1] if counts else 0
-    # The chosen product's codes: its part numbers plus codes in its name (edisonstore.ge's
-    # "ბიპოლარური NPN ტრანზისტორი BC547" has BC547 only in the name).
-    codes = set(chosen.part_numbers_normalized)
-    codes |= {normalize_part_number(c) for c in part_numbers_in_text(chosen.name)}
-    # Whether the facts support each other reason code can check; best_match is the
-    # model's judgement and stays as it is.
-    supported = {
-        "only_in_stock": chosen.in_stock is True and sum(p.in_stock is True for p in shown) == 1,
-        "most_stores": mine >= 2 and mine == max(counts, default=0),
-        "exact_part": bool(set(query_part_numbers(request)) & codes),
-    }
+    supported = supported_reasons(pick.product - 1, request, shown, store_counts)
+    # best_match has no entry in `supported`: it stays as the model said.
     reason = pick.reason if supported.get(pick.reason, True) else "best_match"
     return pick.product - 1, reason
+
+
+def proven_reason(
+    index: int,
+    request: str,
+    shown: list[Product],
+    store_counts: list[int] | None,
+    *,
+    cheapest_ok: bool = True,
+) -> Reason:
+    """The strongest reason the facts support for shown[index], when the model gave none.
+
+    Used by the agent (agent/graph.py): its check_price call names the pick, and code says
+    why from the facts, in this order: the only one in stock, the cheapest, the most
+    stores, else best_match. Never "exact part" on its own: every ESP32 listing contains
+    "ESP32", including an ESP32 power board (measured 2026-11-23), so only the model may
+    claim it, and code then checks the code matches. cheapest_ok=False when the products
+    weren't real matches (a relaxed search, or web results): "the cheapest fitting option"
+    would then claim a fit nobody checked.
+    """
+    supported = supported_reasons(index, request, shown, store_counts)
+    supported["cheapest"] = supported["cheapest"] and cheapest_ok
+    for reason in ("only_in_stock", "cheapest", "most_stores"):
+        if supported[reason]:
+            return reason
+    return "best_match"
+
+
+def format_pick(
+    request: str, reason: Reason, n: int, chosen: Product, stores: int | str = "", extra: str = ""
+) -> str:
+    """The sentence for a pick, in the request's language (TEMPLATES).
+
+    n: the product's number in the list the model saw (shown as "[n]"); stores: how many
+    stores sell it (for most_stores); extra: text appended at the end (the agent's "price
+    checked just now"). Name, price and store come from `chosen`, never from the model.
+    """
+    words = TEMPLATES[language_of(request)]
+    price = f"{chosen.price_gel:,.2f} ₾" if chosen.price_gel is not None else "?"
+    text = words[reason].format(
+        n=n,
+        name=display_name(chosen.name),
+        price=price,
+        store=chosen.store,
+        stores=stores,
+        web=words["web"] if chosen.source == "web" else "",
+    )
+    return text + extra
 
 
 def pick_sentence(
@@ -230,17 +308,10 @@ def pick_sentence(
     if not 1 <= pick.product <= len(shown):
         return None
     index, reason = resolve_pick(pick, request, shown, store_counts)
-    chosen = shown[index]
-    price = f"{chosen.price_gel:,.2f} ₾" if chosen.price_gel is not None else "?"
-    text = words[reason].format(
-        n=index + 1,
-        name=display_name(chosen.name),
-        price=price,
-        store=chosen.store,
-        stores=store_counts[index] if store_counts else "",
-        web=words["web"] if chosen.source == "web" else "",
+    stores = store_counts[index] if store_counts else ""
+    return PickResult(
+        format_pick(request, reason, index + 1, shown[index], stores), index, reason, True
     )
-    return PickResult(text, index, reason, True)
 
 
 def structured_pick(

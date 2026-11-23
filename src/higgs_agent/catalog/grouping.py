@@ -31,9 +31,11 @@ import json
 import re
 import sqlite3
 from collections import Counter, defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
+from higgs_agent.catalog import db
 from higgs_agent.catalog.categories import OUT_OF_SCOPE_CATEGORY
+from higgs_agent.catalog.models import Product
 from higgs_agent.catalog.normalize import normalize_part_number, part_numbers_in_text
 
 MAX_PER_STORE = 3  # a code naming more products than this in one store is generic
@@ -253,3 +255,62 @@ def regroup(conn: sqlite3.Connection) -> RegroupResult:
 
     multi = [g for g in members.values() if len({x.store for x in g}) > 1]
     return RegroupResult(before, len(multi), sum(len(g) for g in multi), links)
+
+
+# ===== Result cards: one per product, one row per store =====
+# Used by the web page and the agent's search_catalog tool, so both number and count
+# the same products.
+@dataclass
+class Card:
+    """One result card: a product and every store that sells it (same group_key)."""
+
+    id: str  # stable id for the page ("g-" + group key or product id)
+    product: Product  # the product the search matched (its name and category are shown)
+    offers: list[Product] = field(default_factory=list)  # one per store, cheapest first
+    signals: list[str] = field(default_factory=list)  # which searches found it
+
+    @property
+    def best(self) -> Product:
+        """The offer to recommend: cheapest in-stock one with a known price, else the first."""
+        priced = [o for o in self.offers if o.price_gel is not None and o.in_stock is not False]
+        return min(priced, key=lambda o: o.price_gel) if priced else self.offers[0]
+
+
+def _offer_key(product: Product) -> tuple:
+    """Sort key for a card's rows: in-stock first, then cheapest, unknown prices last."""
+    return (product.in_stock is False, product.price_gel is None, product.price_gel or 0.0)
+
+
+def group_products(conn: sqlite3.Connection, hits: list[tuple[Product, list[str]]]) -> list[Card]:
+    """Group search hits into cards, adding the other stores that sell the same product.
+
+    Products share a card when they are the same product across stores: the cross-store
+    group from catalog/grouping.py (`higgs regroup`), else the strict group_key. A card has
+    at most ONE row per store: two listings of one store in a group are variants (an HDMI
+    cable series "HD104" in 1 m and 5 m), so the second gets its own card. The other
+    stores' offers come from the catalog even when the search didn't rank them, so every
+    card shows the full price comparison. Read-only.
+    """
+    keys_of = match_keys(conn, [p.id for p, _ in hits])
+    cards: dict[str, Card] = {}
+    for product, signals in hits:
+        key = keys_of.get(product.id, product.id)
+        card = cards.get(key)
+        if card and any(o.url == product.url for o in card.offers):
+            card.signals = sorted(set(card.signals) | set(signals))  # found twice
+            continue
+        if card and any(o.store == product.store for o in card.offers):
+            key = product.id  # the same store again: a variant, so a card of its own
+        cards[key] = Card(id=f"g-{key}"[:80], product=product, offers=[product], signals=signals)
+
+    # The other stores' offers, for all cards at once; cheapest first, so a store with
+    # several listings in a group contributes its cheapest one.
+    members = group_members(conn, list(cards))
+    offers = sorted(((k, db.row_to_product(r)) for k, r in members), key=lambda x: _offer_key(x[1]))
+    for key, offer in offers:
+        card = cards.get(key)
+        if card and all(o.store != offer.store for o in card.offers):
+            card.offers.append(offer)
+    for card in cards.values():
+        card.offers.sort(key=_offer_key)
+    return list(cards.values())

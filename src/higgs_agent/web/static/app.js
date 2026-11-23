@@ -3,13 +3,15 @@
 
   Flow for one search:
     1. GET /api/search      catalog results, shown at once (grouped cards)
-    2. GET /api/stream      server-sent events: web results (only when the catalog had no
-                            good match), then the local AI's recommendation token by token
+    2. GET /api/stream      server-sent events: the AI agent's tool calls as they start and
+                            end (catalog search, web search, live price check), its web
+                            results, then its recommendation (agent/graph.py on the server)
   A new search closes the previous stream, which also stops the model on the server.
 
   Safety: every text from the server (product names, store data, the AI's answer) is put
   into the page with textContent, never innerHTML, so it can't inject markup. The AI may
-  only cite products as "[n]"; citations outside the list it was given are dropped.
+  only cite products as "[n]"; citations outside the list it was given are dropped. The
+  one link in its answer (the store of the pick) must be an http(s) URL.
 
   Pipeline position: scrape -> catalog -> search -> [user interface]. Served by
   src/higgs_agent/web/app.py.
@@ -46,7 +48,29 @@ const TEXT = {
     checked: (when) => `Price checked ${when}`,
     checkedNow: "Price checked just now on the store's page",
     categoryLine: (sub, cat) => (sub ? `${sub} in ${cat}` : cat),
-    writing: (s) => `Writing… ${s} s (usually about a minute on this computer)`,
+    writing: (s) => `Working… ${s} s (usually 20 to 45 s on this computer)`,
+    // The agent's tool calls, one line each: what it did, then what came of it.
+    steps: {
+      search_catalog: (a) => `Searched the catalog for “${a.query}”` +
+        (a.max_price ? `, up to ${money(a.max_price)}` : "") + (a.category ? `, in ${categoryName(a.category)}` : ""),
+      search_web: (a) => `Searched Georgian stores on the web for “${a.query}”`,
+      check_price: (a) => `Checked the price on ${hostOf(a.url)}`,
+    },
+    byApp: " (added by the app)",
+    results: {
+      search_catalog: (d) => (d.good ? (d.good === 1 ? "1 good match" : `${d.good} good matches`) : "no good match"),
+      search_web: (d) => (d.count === 1 ? "1 product" : `${d.count} products`),
+      check_price: (d) => `${money(d.price)}, ` + (d.in_stock === false ? "out of stock" : d.in_stock ? "in stock" : "stock not stated"),
+      failed: { search_web: "nothing usable", check_price: "couldn't read the page", other: "failed" },
+      refused: (why) => `not run, ${why}`,
+    },
+    rules: {
+      catalog_first: "the catalog comes first", enough_matches: "the catalog had enough matches",
+      web_once: "the web was already searched", unknown_url: "that link wasn't in the results",
+      limit: "limit of 3 tool calls", web_off: "web search is off", unknown_tool: "no such tool",
+      bad_args: "wrong arguments",
+    },
+    seconds: (s) => `${s.toFixed(1)} s`,
     webSearching: "Searching Georgian stores on the web…",
     webUnavailable: (r) => `Web search unavailable (${r}).`,
     aiUnavailable: "AI pick unavailable. Start Ollama (ollama serve) and check that qwen3:8b is pulled.",
@@ -86,7 +110,28 @@ const TEXT = {
     checked: (when) => `ფასი შემოწმდა: ${when}`,
     checkedNow: "ფასი ახლახან შემოწმდა მაღაზიის გვერდზე",
     categoryLine: (sub, cat) => (sub ? `${cat}: ${sub}` : cat),
-    writing: (s) => `იწერება… ${s} წმ (ამ კომპიუტერზე ჩვეულებრივ დაახლოებით ერთი წუთი)`,
+    writing: (s) => `მუშაობს… ${s} წმ (ამ კომპიუტერზე ჩვეულებრივ 20-45 წმ)`,
+    steps: {
+      search_catalog: (a) => `კატალოგში ძიება: „${a.query}“` +
+        (a.max_price ? `, მაქსიმუმ ${money(a.max_price)}` : "") + (a.category ? `, კატეგორია: ${categoryName(a.category)}` : ""),
+      search_web: (a) => `ქართული მაღაზიების ძიება ინტერნეტით: „${a.query}“`,
+      check_price: (a) => `ფასის შემოწმება: ${hostOf(a.url)}`,
+    },
+    byApp: " (აპლიკაციის მიერ)",
+    results: {
+      search_catalog: (d) => (d.good ? `${d.good} კარგი შედეგი` : "კარგი შედეგი არ არის"),
+      search_web: (d) => `${d.count} პროდუქტი`,
+      check_price: (d) => `${money(d.price)}, ` + (d.in_stock === false ? "არ არის მარაგში" : d.in_stock ? "მარაგშია" : "მარაგი არ არის მითითებული"),
+      failed: { search_web: "გამოსადეგი ვერაფერი მოიძებნა", check_price: "გვერდის წაკითხვა ვერ მოხერხდა", other: "ვერ შესრულდა" },
+      refused: (why) => `არ შესრულდა: ${why}`,
+    },
+    rules: {
+      catalog_first: "ჯერ კატალოგი უნდა მოიძებნოს", enough_matches: "კატალოგში საკმარისი შედეგია",
+      web_once: "ინტერნეტით ძიება უკვე ჩატარდა", unknown_url: "ეს ბმული შედეგებში არ იყო",
+      limit: "3 მოქმედების ლიმიტი", web_off: "ინტერნეტით ძიება გამორთულია", unknown_tool: "ასეთი ხელსაწყო არ არსებობს",
+      bad_args: "არასწორი პარამეტრები",
+    },
+    seconds: (s) => `${s.toFixed(1)} წმ`,
     webSearching: "ქართულ მაღაზიებში ძიება ინტერნეტით…",
     webUnavailable: (r) => `ინტერნეტით ძიება ვერ მოხერხდა (${r}).`,
     aiUnavailable: "AI რჩევა მიუწვდომელია. ჩართეთ Ollama (ollama serve) და შეამოწმეთ, რომ qwen3:8b ჩამოტვირთულია.",
@@ -152,7 +197,10 @@ let lastWeb = null;       // the last web event (re-rendered on a language switc
 let stream = null;        // the open EventSource, closed when a new search starts
 let aiTimer = null;       // interval updating "Writing… 12 s"
 let aiRefs = [];          // card ids in the order the AI numbered them ([1] = aiRefs[0])
-let aiText = "";          // the AI's answer so far
+let aiText = "";          // the AI's answer
+let aiSteps = [];         // the agent's tool calls: {n, name, args, by, done: tool_done data or null}
+let aiLink = null;        // {url, store} of the pick: its store name in the answer links there
+let aiRunning = false;    // between ai_start and the answer (or an error)
 
 const $ = (id) => document.getElementById(id);
 const t = (key) => TEXT[lang][key];
@@ -193,7 +241,8 @@ function setLanguage(next, remember = false) {
   if (meta) renderFilterOptions();
   if (last) renderResults(last);
   if (lastWeb) renderWeb(lastWeb);
-  if (aiRefs.length) renderAiText();
+  if (aiSteps.length) renderAiSteps();
+  if (aiText) renderAiText();
 }
 
 // ===== Filters =====
@@ -417,12 +466,16 @@ function openStream(params) {
   on("web_start", () => { $("web-section").hidden = false; $("web-status").textContent = t("webSearching"); });
   on("web", (data) => { lastWeb = data; renderWeb(data); });
   on("ai_start", (data) => startAi(data.refs));
-  on("ai_token", (data) => { aiText += data.text; renderAiText(); });
-  on("ai_done", (data) => { aiText = data.text; finishAi(); });
+  on("tool_start", (data) => { aiSteps.push({ ...data, done: null }); renderAiSteps(); });
+  on("tool_done", (data) => {
+    const step = aiSteps.find((s) => s.n === data.n);
+    if (step) { step.done = data; renderAiSteps(); }
+  });
+  on("ai_done", (data) => { aiRefs = data.refs || aiRefs; aiLink = data.link || null; aiText = data.text; finishAi(); });
   on("ai_error", () => { aiText = ""; finishAi(t("aiUnavailable")); });
   on("done", () => { stream.close(); stream = null; });
   // A broken connection: stop retrying (EventSource would reconnect and re-run the model).
-  stream.onerror = () => { if (stream) { stream.close(); stream = null; } finishAi(aiRefs.length && !aiText ? t("aiUnavailable") : null); };
+  stream.onerror = () => { if (stream) { stream.close(); stream = null; } finishAi(aiRunning && !aiText ? t("aiUnavailable") : null); };
 }
 
 /** The "From the web (not verified)" section. */
@@ -446,7 +499,8 @@ function resetWeb() {
 
 /** Show the AI panel in its "writing" state, with a running timer. */
 function startAi(refs) {
-  aiRefs = refs; aiText = "";
+  aiRefs = refs; aiText = ""; aiSteps = []; aiLink = null; aiRunning = true;
+  renderAiSteps();
   const panel = $("ai-panel");
   panel.hidden = false;
   panel.classList.add("writing");
@@ -459,7 +513,7 @@ function startAi(refs) {
 
 /** Writing finished (or failed with `error`): stop the timer, show the final text. */
 function finishAi(error = null) {
-  clearInterval(aiTimer); aiTimer = null;
+  clearInterval(aiTimer); aiTimer = null; aiRunning = false;
   $("ai-panel").classList.remove("writing");
   if (error) { $("ai-text").replaceChildren(el("span", "muted", error)); return; }
   renderAiText();
@@ -467,23 +521,60 @@ function finishAi(error = null) {
 }
 
 function resetAi() {
-  clearInterval(aiTimer); aiTimer = null; aiRefs = []; aiText = "";
+  clearInterval(aiTimer); aiTimer = null; aiRefs = []; aiText = ""; aiSteps = []; aiLink = null; aiRunning = false;
   $("ai-panel").hidden = true; $("ai-panel").classList.remove("writing"); $("ai-text").replaceChildren();
+  $("ai-steps").replaceChildren();
   document.querySelectorAll(".card.picked").forEach((c) => c.classList.remove("picked"));
   document.querySelectorAll(".badge").forEach((b) => b.remove());
 }
 
-/** The AI's text with "[n]" turned into buttons that jump to card n. A number outside the
-    list the AI was given is dropped: it could only point at a product we never showed. */
+/** The agent's tool calls, one line each: "Searched the catalog for “RTX 5060”: 5 good
+    matches (0.4 s)". A call still running ends in "…". */
+function renderAiSteps() {
+  $("ai-steps").replaceChildren(...aiSteps.map((step) => {
+    const label = t("steps")[step.name] ? t("steps")[step.name](step.args) : step.name;
+    const line = el("li", step.done ? "" : "running", label + (step.by === "code" ? t("byApp") : ""));
+    if (!step.done) { line.append("…"); return line; }
+    const d = step.done, results = t("results");
+    let outcome;
+    if (d.status === "refused") outcome = results.refused(t("rules")[d.detail.rule] || d.detail.rule);
+    else if (d.status === "failed") outcome = results.failed[step.name] || results.failed.other;
+    else outcome = results[step.name](d.detail);
+    line.append(": ", outcome, " ", el("span", "muted", `(${t("seconds")(d.seconds)})`));
+    return line;
+  }));
+}
+
+/** "pcshop.ge" from "https://www.pcshop.ge/shop/x" or the short form "pcshop.ge/shop/x". */
+function hostOf(url) {
+  return String(url || "").replace(/^https?:\/\//, "").replace(/^www\./, "").split("/")[0];
+}
+
+/** The AI's text with "[n]" turned into buttons that jump to card n, and the store name
+    of the pick turned into a link to its product page. A number outside the list the AI
+    was given is dropped: it could only point at a product we never showed. */
 function renderAiText() {
   const box = $("ai-text");
   box.replaceChildren();
   const text = aiText.replace(/<think>[\s\S]*?<\/think>/g, "");
-  let at = 0;
-  for (const match of text.matchAll(/\[(\d+)\]/g)) {
+  // Only an http(s) link: a "javascript:" URL from a hostile page must never be clickable.
+  const store = aiLink && /^https?:\/\//.test(aiLink.url) ? aiLink.store : null;
+  const escaped = store ? store.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") : null;  // store as a regex literal
+  const pattern = new RegExp(escaped ? `\\[(\\d+)\\]|${escaped}` : "\\[(\\d+)\\]", "g");
+  let at = 0, linked = false;
+  for (const match of text.matchAll(pattern)) {
     box.append(text.slice(at, match.index));
+    at = match.index + match[0].length;
+    if (match[1] === undefined) {  // the store name: a link the first time it appears
+      if (linked) { box.append(match[0]); continue; }
+      const link = el("a", "", match[0]);
+      link.href = aiLink.url; link.target = "_blank"; link.rel = "noopener noreferrer";
+      box.append(link);
+      linked = true;
+      continue;
+    }
     const n = Number(match[1]);
-    if (n >= 1 && n <= aiRefs.length && document.getElementById(aiRefs[n - 1])) {
+    if (n >= 1 && n <= aiRefs.length && aiRefs[n - 1] && document.getElementById(aiRefs[n - 1])) {
       const cite = el("button", "cite", `[${n}]`);
       cite.type = "button";
       cite.addEventListener("click", () => {
@@ -493,7 +584,6 @@ function renderAiText() {
       });
       box.append(cite);
     }
-    at = match.index + match[0].length;
   }
   box.append(text.slice(at));
 }
@@ -505,7 +595,7 @@ function markAiPick() {
   if (!aiText || $("ai-panel").classList.contains("writing")) return;
   for (const match of aiText.matchAll(/\[(\d+)\]/g)) {
     const n = Number(match[1]);
-    const card = n >= 1 && n <= aiRefs.length ? document.getElementById(aiRefs[n - 1]) : null;
+    const card = n >= 1 && n <= aiRefs.length && aiRefs[n - 1] ? document.getElementById(aiRefs[n - 1]) : null;
     if (card) {
       card.classList.add("picked");
       card.querySelector(".card-head").append(el("span", "badge", t("aiPickBadge")));
