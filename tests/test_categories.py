@@ -72,6 +72,8 @@ def test_deepest_breadcrumb_wins():
         ("IR photodiode 585 B FOTO DIOD", ("electronic_components", "diode")),
         ("Drill bit 98880 MET HSS 8.0MM", ("tools", None)),
         ("Switch 422 B DIP 3", ("electronic_components", None)),
+        ("PS2 mouse interface socket (7106)L", ("electronic_components", "connector")),
+        ("USB შემაერთებელი კაბელი 1m", ("cables_and_adapters", "usb")),  # a connecting cable
         ("Push-button 464 B 250V 16A", ("electronic_components", None)),
     ],
 )

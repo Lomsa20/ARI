@@ -148,7 +148,20 @@ _RULES: list[tuple[str, str, str | None]] = [
         "ic",
     ),
     (r"\brelays?\b|რელე", "electronic_components", "relay"),
-    (r"connector|კონექტორ|terminal block|pin header", "electronic_components", "connector"),
+    # Connectors and sockets, before peripherals: "PS2 mouse interface socket" is a part.
+    # შემაერთებელი / შტეკერი = connector / plug (edisonstore.ge's section names). Never for
+    # cables: "შემაერთებელი კაბელი" is a connecting cable. Plain "socket" isn't enough
+    # either: an LGA1700 motherboard socket is a motherboard.
+    (
+        _NOT_A_CABLE
+        + (
+            r"connector|კონექტორ|შემაერთებ|შტეკერ|terminal block|pin header|"
+            r"(?:interface|ic|dip|pin|test) sockets?"
+        )
+        + _END,
+        "electronic_components",
+        "connector",
+    ),
     (r"optocoupler|optoisolator|ოპტრონ", "electronic_components", None),
     # More component types sold by dac.ge (names start with the part type).
     (
