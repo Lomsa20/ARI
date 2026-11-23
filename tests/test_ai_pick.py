@@ -95,7 +95,7 @@ def test_georgian_request_gets_the_georgian_template(gpus):
     ("pick", "counts", "expected"),
     [
         (Pick(product=3, reason="cheapest"), None, "cheapest"),  # 1549 is the lowest in stock
-        (Pick(product=1, reason="cheapest"), None, "best_match"),  # 1599 isn't
+        (Pick(product=1, reason="cheapest"), None, "cheapest"),  # 1599 isn't: switched
         (Pick(product=1, reason="only_in_stock"), None, "best_match"),  # three are in stock
         (Pick(product=2, reason="most_stores"), [1, 3, 2, 1], "most_stores"),
         (Pick(product=1, reason="most_stores"), [1, 3, 2, 1], "best_match"),
@@ -107,6 +107,23 @@ def test_claims_are_checked_against_the_facts(gpus, pick, counts, expected):
     can't make the page state something false ("the cheapest" when it isn't)."""
     result = structured_pick(PickingChat(pick), "RTX 5060", gpus, counts)
     assert result.reason == expected
+
+
+def test_cheapest_switches_to_the_real_cheapest(gpus):
+    """The model says "cheapest" but names the 1,599 card: code switches to the real lowest
+    in-stock price (1,549; the 1,499 card is out of stock), and the sentence names it."""
+    result = structured_pick(PickingChat(Pick(product=1, reason="cheapest")), "RTX 5060", gpus)
+    assert result.index == 2 and result.reason == "cheapest"
+    assert result.text.startswith("[3] Gigabyte RTX 5060 Eagle is the cheapest fitting option")
+
+
+def test_cheapest_without_known_prices_stays_the_models_pick(gpus):
+    """No in-stock product has a price: nothing to compare, so the model's product stays,
+    described as the best match rather than the cheapest."""
+    for p in gpus:
+        p.price_gel = None
+    result = structured_pick(PickingChat(Pick(product=2, reason="cheapest")), "RTX 5060", gpus)
+    assert (result.index, result.reason) == (1, "best_match")
 
 
 def test_exact_part_claim_holds_when_the_code_matches():

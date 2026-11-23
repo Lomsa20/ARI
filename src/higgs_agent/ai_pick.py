@@ -8,10 +8,11 @@ How one pick works:
      {"product": <number in the list>, "reason": <one reason code>}. A few JSON tokens
      instead of two sentences: Georgian answers were 145-235 tokens (28-74 s on the laptop
      CPU), because Georgian script costs more tokens per word.
-  2. Code checks every claim it can: "cheapest" must really be the lowest price, "only in
-     stock" the only one in stock, "most stores" the widest offer, "exact part" a matching
-     part number. A claim that doesn't hold becomes "best_match": the model chooses, but it
-     can't make the page state something false.
+  2. Code checks every claim it can. "cheapest" is a criterion code can apply itself: the
+     pick becomes the lowest-priced in-stock product shown, whichever the model named.
+     "only in stock" must be the only one in stock, "most stores" the widest offer, "exact
+     part" a matching part number; a claim that doesn't hold becomes "best_match". The
+     model chooses, but it can't make the page state something false.
   3. Code writes the sentence from a Georgian or English template, with the name, price
      and store taken from the catalog (never from the model). It starts with "[n]", which
      the web page turns into a link to card n.
@@ -173,29 +174,41 @@ def pick_messages(
     return [SystemMessage(PICK_PROMPT), HumanMessage(f"Request: {request}\n\nProducts:\n{listing}")]
 
 
-def check_reason(
+def resolve_pick(
     pick: Pick, request: str, shown: list[Product], store_counts: list[int] | None
-) -> Reason:
-    """The model's reason if the facts support it, else "best_match" (module docstring, 2)."""
+) -> tuple[int, Reason]:
+    """The product to recommend (0-based index) and a reason the facts support.
+
+    "cheapest" is a fact code knows: the product is switched to the lowest-priced in-stock
+    one shown (measured 2026-11-23: the model claimed "cheapest" for pricier products in 3
+    of 12 queries; the real cheapest was the pick the free-text answer had made). With no
+    in-stock price at all, the model's product stays as best_match. Any other claim the
+    facts don't support becomes best_match on the model's product (module docstring, 2).
+    """
+    if pick.reason == "cheapest":
+        priced = [
+            (p.price_gel, i)
+            for i, p in enumerate(shown)
+            if p.price_gel is not None and p.in_stock is not False
+        ]
+        # min() of (price, index) pairs: the lowest price, the first one on a tie.
+        return (min(priced)[1], "cheapest") if priced else (pick.product - 1, "best_match")
     chosen = shown[pick.product - 1]
-    prices = [p.price_gel for p in shown if p.price_gel is not None and p.in_stock is not False]
     counts = store_counts[: len(shown)] if store_counts else []
     mine = counts[pick.product - 1] if counts else 0
     # The chosen product's codes: its part numbers plus codes in its name (edisonstore.ge's
     # "ბიპოლარური NPN ტრანზისტორი BC547" has BC547 only in the name).
     codes = set(chosen.part_numbers_normalized)
     codes |= {normalize_part_number(c) for c in part_numbers_in_text(chosen.name)}
-    # Whether the facts support each reason code can check; best_match is the model's
-    # judgement and stays as it is.
+    # Whether the facts support each other reason code can check; best_match is the
+    # model's judgement and stays as it is.
     supported = {
-        "cheapest": chosen.price_gel is not None
-        and bool(prices)
-        and chosen.price_gel <= min(prices),
         "only_in_stock": chosen.in_stock is True and sum(p.in_stock is True for p in shown) == 1,
         "most_stores": mine >= 2 and mine == max(counts, default=0),
         "exact_part": bool(set(query_part_numbers(request)) & codes),
     }
-    return pick.reason if supported.get(pick.reason, True) else "best_match"
+    reason = pick.reason if supported.get(pick.reason, True) else "best_match"
+    return pick.product - 1, reason
 
 
 def pick_sentence(
@@ -216,18 +229,18 @@ def pick_sentence(
         return PickResult(words["none_fits"], None, "none_fits", True)
     if not 1 <= pick.product <= len(shown):
         return None
-    reason = check_reason(pick, request, shown, store_counts)
-    chosen = shown[pick.product - 1]
+    index, reason = resolve_pick(pick, request, shown, store_counts)
+    chosen = shown[index]
     price = f"{chosen.price_gel:,.2f} ₾" if chosen.price_gel is not None else "?"
     text = words[reason].format(
-        n=pick.product,
+        n=index + 1,
         name=display_name(chosen.name),
         price=price,
         store=chosen.store,
-        stores=store_counts[pick.product - 1] if store_counts else "",
+        stores=store_counts[index] if store_counts else "",
         web=words["web"] if chosen.source == "web" else "",
     )
-    return PickResult(text, pick.product - 1, reason, True)
+    return PickResult(text, index, reason, True)
 
 
 def structured_pick(

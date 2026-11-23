@@ -208,7 +208,7 @@ Out-of-stock products are hidden by default, unknown prices are hidden when a pr
   - The products the model sees (`ai_pick.product_lines`): the first `AI_PRODUCTS` (5), each as `name | price | store` (+ `N stores` / `web` / `out of stock`).
   - **Structured pick** (`ai_pick.py`, 2026-11-23):
     - The model returns only `{"product": n, "reason": code}` (best_match, cheapest, only_in_stock, most_stores, exact_part, none_fits).
-    - Code checks the claims it can (lowest price, only one in stock, most stores, matching part number); an unsupported claim becomes best_match.
+    - Code checks the claims it can: "cheapest" switches to the real lowest in-stock price; only one in stock, most stores and a matching part number (from the part numbers or the name) must hold, else best_match.
     - Code writes the sentence from a Georgian or English template (`TEMPLATES`), with the name, price and store from the catalog and a leading `[n]`.
     - Unparseable output or a number outside the list falls back to the free-text answer (`ai_messages`, at most 2 sentences, `AI_MAX_TOKENS` 260: Georgian free-text answers reach 235 tokens).
   - `keep_alive` is 30 min (`LOCAL_LLM_KEEP_ALIVE`).
@@ -216,7 +216,7 @@ Out-of-stock products are hidden by default, unknown prices are hidden when a pr
     - structured + template: median 15.8 s in either language (12.6 s reading the prompt, 3.2 s for 14 JSON tokens);
     - free text: English 22-23 s, Georgian 57-59 s (206-token answers, often ungrammatical Georgian from qwen3:8b).
     - Measure with fresh prompts: Ollama caches a prompt it has already read, so a repeated benchmark shows ~0.2 s prompt times.
-  - Known weakness: the model often claims "cheapest" for a product that isn't. The check catches it, so the sentence never says it, but the pick itself stays (3 of 4 picks that differed from the free-text pick were pricier for this reason).
+  - "cheapest" is applied by code: the model often claimed "cheapest" for a pricier product, so the pick switches to the lowest-priced in-stock product shown (`resolve_pick`). On the 12 measured queries this made 3 worse picks equal the free-text picks; agreement with free text went from 8/12 to 10/12.
 - **qwen3:4b, as pulled (2026-11-23), is a thinking-only build:** `think: false` and `/no_think` are ignored. It wrote 2,824 tokens (599 s) for one pick against 66 tokens (21 s) for 8b. Don't use it; the non-thinking candidate would be `qwen3:4b-instruct` (the user pulls models).
 
 ## Agent graph (M3, `src/higgs_agent/agent/`, planned)
