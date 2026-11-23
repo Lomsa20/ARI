@@ -27,7 +27,7 @@ const TEXT = {
     suggestTitle: "Know a store we're missing?",
     suggestHelp: "Tell us its website. We check that it allows automated access and lists prices in GEL before adding it.",
     suggestLabel: "Store website", suggest: "Suggest",
-    sortBy: "Sort by", relevance: "Relevance", priceLowHigh: "Price, low to high",
+    sortBy: "Sort by", relevance: "Relevance", priceLowHigh: "Price, low to high", mostStores: "Most stores",
     aiTitle: "AI pick", aiSub: "qwen3, running on this computer", hide: "Hide", show: "Show",
     fromWeb: "From the web (not verified)",
     footer: "Prices come from the stores' pages; each shows when it was checked. Always confirm on the store's site before buying.",
@@ -43,8 +43,8 @@ const TEXT = {
     serverDown: "The server isn't answering. Is ./run.sh web still running?",
     inStock: "in stock", outOfStock: "out of stock", stockUnknown: "stock unknown",
     cheapest: "cheapest", aiPickBadge: "AI pick",
-    checked: (d) => `Prices checked ${d}`, checkedRange: (a, b) => `Prices checked between ${a} and ${b}`,
-    checkedNow: "Checked just now on the store's page",
+    checked: (when) => `Price checked ${when}`,
+    checkedNow: "Price checked just now on the store's page",
     categoryLine: (sub, cat) => (sub ? `${sub} in ${cat}` : cat),
     writing: (s) => `Writing… ${s} s (usually about a minute on this computer)`,
     webSearching: "Searching Georgian stores on the web…",
@@ -67,7 +67,7 @@ const TEXT = {
     suggestTitle: "იცით მაღაზია, რომელიც აქ არ არის?",
     suggestHelp: "მოგვწერეთ მისი ვებგვერდი. დამატებამდე ვამოწმებთ, რომ ავტომატურ წვდომას იძლევა და ფასები ლარშია.",
     suggestLabel: "მაღაზიის ვებგვერდი", suggest: "გაგზავნა",
-    sortBy: "დალაგება", relevance: "შესაბამისობით", priceLowHigh: "ფასით, ზრდადობით",
+    sortBy: "დალაგება", relevance: "შესაბამისობით", priceLowHigh: "ფასით, ზრდადობით", mostStores: "მაღაზიების რაოდენობით",
     aiTitle: "AI რჩევა", aiSub: "qwen3, ამ კომპიუტერზე", hide: "დამალვა", show: "ჩვენება",
     fromWeb: "ინტერნეტიდან (გადაუმოწმებელი)",
     footer: "ფასები მაღაზიების გვერდებიდანაა; თითოეულთან წერია, როდის შემოწმდა. ყიდვამდე გადაამოწმეთ მაღაზიის საიტზე.",
@@ -83,8 +83,8 @@ const TEXT = {
     serverDown: "სერვერი არ პასუხობს. ./run.sh web ისევ მუშაობს?",
     inStock: "მარაგშია", outOfStock: "არ არის მარაგში", stockUnknown: "მარაგი უცნობია",
     cheapest: "ყველაზე იაფი", aiPickBadge: "AI რჩევა",
-    checked: (d) => `ფასი შემოწმდა ${d}`, checkedRange: (a, b) => `ფასები შემოწმდა ${a}-დან ${b}-მდე`,
-    checkedNow: "ახლახან შემოწმდა მაღაზიის გვერდზე",
+    checked: (when) => `ფასი შემოწმდა: ${when}`,
+    checkedNow: "ფასი ახლახან შემოწმდა მაღაზიის გვერდზე",
     categoryLine: (sub, cat) => (sub ? `${cat}: ${sub}` : cat),
     writing: (s) => `იწერება… ${s} წმ (ამ კომპიუტერზე ჩვეულებრივ დაახლოებით ერთი წუთი)`,
     webSearching: "ქართულ მაღაზიებში ძიება ინტერნეტით…",
@@ -162,11 +162,6 @@ const locale = () => (lang === "ka" ? "ka-GE" : "en-GB");
 function money(value) {
   if (value === null || value === undefined) return "?";
   return `${new Intl.NumberFormat(locale(), { maximumFractionDigits: 2 }).format(value)} ₾`;
-}
-
-/** "2026-11-21" -> "21 Nov" in the UI language. */
-function shortDate(iso) {
-  return new Intl.DateTimeFormat(locale(), { day: "numeric", month: "short" }).format(new Date(iso));
 }
 
 /** A category name, or the key itself when it is new to this page. */
@@ -254,8 +249,21 @@ function updateFilterCount() {
 }
 
 // ===== Search =====
+/** Without a query there is nothing to be relevant to: hide "Relevance" and fall back to
+    "Most stores". Hidden + disabled, because some browsers ignore hidden on <option>. */
+function updateSortOptions() {
+  const relevance = $("sort").querySelector('option[value="relevance"]');
+  const noQuery = !$("q").value.trim();
+  relevance.hidden = relevance.disabled = noQuery;
+  if (noQuery && $("sort").value === "relevance") $("sort").value = "stores";
+  if (!noQuery && $("sort").value === "stores" && !new URLSearchParams(location.search).get("sort")) {
+    $("sort").value = "relevance";  // a new query starts from relevance, not the browse order
+  }
+}
+
 /** Run a search: catalog results now, then the stream for web results and the AI pick. */
 async function search() {
+  updateSortOptions();
   const params = currentParams();
   history.replaceState(null, "", params.toString() ? `?${params}` : location.pathname);
   updateFilterCount();
@@ -359,35 +367,46 @@ function renderCard(card) {
   if (card.part_numbers.length) metaLine.append(el("span", "part", card.part_numbers.join(", ")));
   node.append(metaLine);
 
+  // The "cheapest" badge only compares different stores (one store's own offers aren't
+  // a price comparison).
+  const manyStores = new Set(card.offers.map((o) => o.store)).size >= 2;
   const offers = el("ul", "offers");
   for (const o of card.offers) {
-    const row = el("li", "offer" + (o.url === card.cheapest && card.offers.length > 1 ? " cheapest" : ""));
+    const out = o.in_stock === false;
+    const row = el("li", "offer" + (out ? " out" : ""));
     const link = el("a", "store", o.store);  // the store name itself is the link
     link.href = o.url; link.target = "_blank"; link.rel = "noopener noreferrer";
     row.append(link);
-    const tags = el("span", "tags");  // "cheapest" and the stock state, side by side
-    if (o.url === card.cheapest && card.offers.length > 1) tags.append(el("span", "tag", t("cheapest")));
-    const stock = o.in_stock === true ? t("inStock") : o.in_stock === false ? t("outOfStock") : t("stockUnknown");
-    tags.append(el("span", "tag" + (o.in_stock === false ? " out" : " muted"), stock));
+    // Only the exceptions get a label: "cheapest" and "out of stock" ("in stock" is the norm).
+    const tags = el("span", "tags");
+    if (manyStores && o.url === card.cheapest) tags.append(el("span", "badge-cheapest", t("cheapest")));
+    if (out) tags.append(el("span", "tag out", t("outOfStock")));
     row.append(tags);
-    const price = el("span", "price");
+    const price = el("span", "price" + (manyStores && o.url === card.cheapest ? " best" : ""));
     if (o.original_price && o.price && o.original_price > o.price) {
       price.append(el("span", "was", money(o.original_price)));
       price.append(el("span", "discount", `−${Math.round(100 * (1 - o.price / o.original_price))}% `));
     }
     price.append(money(o.price));
+    // When this price was read, as a tooltip ("Price checked yesterday"); also spelled out
+    // for screen readers, which don't read tooltips reliably.
+    const when = priceChecked(o);
+    price.title = when;
+    price.append(el("span", "visually-hidden", ` (${when})`));
     row.append(price);
     offers.append(row);
   }
   node.append(offers);
-
-  // When the prices were scraped (web results were read just now).
-  const dates = [...new Set(card.offers.filter((o) => o.source !== "web").map((o) => o.checked))].sort();
-  const when = card.offers.every((o) => o.source === "web") ? t("checkedNow")
-    : dates.length > 1 ? t("checkedRange")(shortDate(dates[0]), shortDate(dates[dates.length - 1]))
-    : t("checked")(shortDate(dates[0]));
-  node.append(el("p", "checked muted", when));
   return node;
+}
+
+/** "Price checked yesterday" / "3 days ago" in the UI language; web rows: "just now". */
+function priceChecked(offer) {
+  if (offer.source === "web") return t("checkedNow");
+  const today = new Date(new Date().toISOString().slice(0, 10));  // midnight UTC today
+  const days = Math.round((new Date(offer.checked) - today) / 86400000);  // ms per day
+  const relative = new Intl.RelativeTimeFormat(locale(), { numeric: "auto" }).format(days, "day");
+  return t("checked")(relative);
 }
 
 // ===== Web results and the AI pick (server-sent events) =====
@@ -537,7 +556,9 @@ async function init() {
   $("min-price").value = params.get("min_price") || "";
   $("max-price").value = params.get("max_price") || "";
   $("in-stock").checked = params.get("in_stock") !== "false";
-  $("sort").value = params.get("sort") === "price" ? "price" : "relevance";
+  $("sort").value = ["price", "stores"].includes(params.get("sort")) ? params.get("sort")
+    : params.get("q") ? "relevance" : "stores";
+  updateSortOptions();
 
   try {
     meta = await (await fetch("/api/meta")).json();

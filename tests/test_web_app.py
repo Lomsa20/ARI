@@ -225,3 +225,23 @@ def test_every_example_chip_is_in_the_eval_set():
     entries = yaml.safe_load(QUERIES_FILE.read_text(encoding="utf-8"))
     chips = {e["query"] for e in entries if e.get("type") == "chip" and e.get("expect_good")}
     assert set(EXAMPLES) <= chips
+
+
+def test_most_stores_sort_and_clean_titles(catalog):
+    """No query + sort=stores: the product sold by the most stores comes first, even when
+    cheaper single-store products exist; titles lose trailing store ids."""
+    shared = [
+        product(
+            f"Anker Nano 30W ({i})", 50.0 + i, store=store, category="power", subcategory="charger"
+        )
+        for i, store in enumerate(["pcshop.ge", "zoommer.ge", "comphouse.ge"])
+    ]
+    for item in shared:
+        item.group_key = "anker|a2337"
+    cheap = product(
+        "Generic charger (7106)L", 5.0, store="chip.ge", category="power", subcategory="charger"
+    )
+    db.upsert(catalog, [*shared, cheap])
+    data = client(catalog).get("/api/search", params={"category": "power", "sort": "stores"}).json()
+    assert data["cards"][0]["stores"] == 3 and len(data["cards"][0]["offers"]) == 3
+    assert data["cards"][1]["name"] == "Generic charger"

@@ -29,6 +29,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from higgs_agent.catalog.models import Product
+from higgs_agent.catalog.normalize import display_name
 from higgs_agent.config import FIND_LIMIT, LOCAL_LLM_MODEL, OLLAMA_URL, WEB_SEARCH_ENABLED
 from higgs_agent.search.hybrid import VectorSearch, hybrid_search
 from higgs_agent.search.web import WebSearchUnavailable, search_web
@@ -98,7 +99,8 @@ NAME_WIDTH = 48  # long product names are cut so the table fits a terminal
 
 def _cells(product: Product) -> tuple[str, ...]:
     """One table row as text. Unknown values are shown as '?', never guessed."""
-    name = product.name if len(product.name) <= NAME_WIDTH else product.name[: NAME_WIDTH - 1] + "…"
+    name = display_name(product.name)
+    name = name if len(name) <= NAME_WIDTH else name[: NAME_WIDTH - 1] + "…"
     price = f"{product.price_gel:,.2f}" if product.price_gel is not None else "?"
     stock = {True: "yes", False: "no", None: "?"}[product.in_stock]
     source = "web" if product.source == "web" else "catalog"

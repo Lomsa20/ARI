@@ -8,6 +8,7 @@ from higgs_agent.catalog.models import ProductDraft, product_id
 from higgs_agent.catalog.normalize import (
     build_product,
     canonical_url,
+    display_name,
     group_key,
     normalize_part_number,
     parse_price,
@@ -146,3 +147,17 @@ def test_brand_and_mpn_come_from_the_spec_table_when_json_ld_lacks_them():
     assert product.brand == "Kingston"
     assert product.part_numbers[:2] == ["KF568C34BWEAK2-32", "I38744"]
     assert product.group_key == "kingston|KF568C34BWEAK232"
+
+
+@pytest.mark.parametrize(
+    ("name", "shown"),
+    [
+        ("PS2 mouse interface socket (7106)L", "PS2 mouse interface socket"),  # edisonstore.ge
+        ("Arduino Uno+usb (137)", "Arduino Uno+usb"),
+        ("Apple MacBook Air 13 (2024)", "Apple MacBook Air 13 (2024)"),  # a year stays
+        ("Resistor 1W (5%) 10K", "Resistor 1W (5%) 10K"),  # not at the end: kept
+    ],
+)
+def test_display_name_drops_trailing_store_ids(name, shown):
+    """Store item numbers like "(7106)L" mean nothing to people; years must survive."""
+    assert display_name(name) == shown

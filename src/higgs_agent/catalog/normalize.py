@@ -191,6 +191,20 @@ _TRACKING_PARAMS = re.compile(
 )
 
 
+# A store's own item number at the end of a title: "Arduino Uno+usb (137)",
+# "PS2 mouse interface socket (7106)L" (edisonstore.ge). (?!...) keeps years: "(2024)".
+_TRAILING_STORE_ID = re.compile(r"\s*\((?!(?:19|20)\d\d\))\d+\)[A-Za-z]*\s*$")
+
+
+def display_name(name: str) -> str:
+    """The title as shown to people: without a trailing store item number.
+
+    Display-time only: the stored name keeps it (it is part of what the store shows, and
+    search and grouping were built on it).
+    """
+    return _TRAILING_STORE_ID.sub("", name) or name
+
+
 def canonical_url(url: str) -> str:
     """URL without tracking parameters or fragment, with a lowercase host.
 

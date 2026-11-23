@@ -227,18 +227,24 @@ h1, h2, h3, p { margin: 0; }
 }
 .tags { display: flex; gap: 10px; justify-content: flex-end; }
 .offer:last-child { border-bottom: 0; }
-.offer.cheapest { background: var(--highlight); color: var(--on-highlight); border-radius: 6px; }
-.offer.cheapest a { color: var(--on-highlight); }
-.offer .store { font-weight: 600; overflow-wrap: anywhere; }
+/* Out of stock: the row recedes (muted text, not opacity, so contrast stays AA). */
+.offer.out .store, .offer.out .price { color: var(--muted); }
+.price.best { font-weight: 800; }
+/* "cheapest": a small badge, not a highlighted row; yellow only behind dark text. */
+.badge-cheapest {
+  padding: 1px 7px; border-radius: 999px; font-size: 12px; font-weight: 700;
+  background: var(--highlight); color: var(--on-highlight);
+}
+/* Store names never break mid-word ("edisonstore.g / e"): one line, cut with "…" if a
+   very narrow screen leaves no room. min-width: 0 lets the grid column shrink at all. */
+.offer .store {
+  font-weight: 600; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
 .offer .price { font-weight: 700; font-variant-numeric: tabular-nums; text-align: right; }
 .offer .was { text-decoration: line-through; color: var(--muted); font-weight: 400; margin-right: 6px; }
-.offer.cheapest .was { color: var(--on-highlight); }
 .offer .tag { font-size: 13px; }
 .offer .out { color: var(--alert); font-weight: 600; }
-.offer.cheapest .out { color: var(--on-highlight); }
 .discount { color: var(--alert); font-weight: 700; font-size: 13px; }
-.offer.cheapest .discount { color: var(--on-highlight); }
-.checked { margin-top: 8px; }
 
 /* ===== Empty and error states ===== */
 .empty {
@@ -284,6 +290,28 @@ h1, h2, h3, p { margin: 0; }
   .offer .price { grid-area: price; }
   .offer .tags { grid-area: tags; justify-content: flex-start; }
 }
+/* ===== Small phones (360 px and below) ===== */
+@media (max-width: 400px) {
+  /* Nothing may be wider than the screen: flex children shrink below their content. */
+  .results, .filters, .suggest, .ai-panel, .card { min-width: 0; max-width: 100%; }
+  .header-inner { padding: 14px 12px 12px; }
+  .layout { padding: 12px 12px 24px; }
+  /* Title and ქა/EN share a line; the title wraps instead of pushing the toggle out. */
+  .header-top { align-items: flex-start; }
+  .title { font-size: 20px; min-width: 0; }
+  .lang-switch { flex: none; }
+  .lang-switch button { min-width: 40px; padding: 0 8px; }
+  /* The input keeps the room; the button gets narrower padding. */
+  .search-form input { font-size: 16px; padding: 0 10px; }
+  .search-button { padding: 0 12px; flex: none; }
+  /* AI panel header and the sort control wrap instead of overflowing. */
+  .ai-head { flex-wrap: wrap; }
+  .ai-sub { display: block; margin-left: 0; }
+  .results-bar .sort { flex-wrap: wrap; }
+  .sort select { max-width: 100%; }
+  .card { padding: 12px; }
+}
+
 /* No animation for people who asked their system for less motion. */
 @media (prefers-reduced-motion: reduce) {
   .progress-bar { animation: none; width: 100%; opacity: 0.5; }

@@ -42,10 +42,11 @@ from starlette.concurrency import run_in_threadpool
 from higgs_agent.catalog import db
 from higgs_agent.catalog.categories import OUT_OF_SCOPE_CATEGORY, TAXONOMY
 from higgs_agent.catalog.models import Product
+from higgs_agent.catalog.normalize import display_name
 from higgs_agent.config import WEB_SEARCH_ENABLED, load_stores
 from higgs_agent.find import ai_messages, ai_unavailable, make_local_llm, strip_think
 from higgs_agent.search.hybrid import HybridResult, VectorSearch, hybrid_search
-from higgs_agent.search.keyword import Filters
+from higgs_agent.search.keyword import Filters, filter_sql
 from higgs_agent.search.web import WebSearchUnavailable, search_web
 
 log = logging.getLogger(__name__)
@@ -136,6 +137,26 @@ def group_products(conn: sqlite3.Connection, hits: list[tuple[Product, list[str]
     return list(cards.values())
 
 
+def browse_most_stores(
+    conn: sqlite3.Connection, filters: Filters, limit: int
+) -> list[tuple[Product, list[str]]]:
+    """Products within the filters, those sold by the most stores first (no query).
+
+    The store count is per group_key (the same product across stores); a product with
+    no group key counts as one store. Then in stock first, then cheapest. Read-only.
+    """
+    where, args = filter_sql(filters)
+    rows = conn.execute(
+        f"""SELECT p.*, CASE WHEN p.group_key = '' THEN 1 ELSE
+                (SELECT COUNT(DISTINCT q.store) FROM products q
+                 WHERE q.group_key = p.group_key AND q.category != 'out_of_scope') END AS n
+            FROM products p WHERE {where}
+            ORDER BY n DESC, p.in_stock IS 0, p.price_gel IS NULL, p.price_gel LIMIT ?""",
+        [*args, limit],
+    ).fetchall()
+    return [(db.row_to_product(r), ["filters"]) for r in rows]
+
+
 # ===== JSON for the page =====
 def offer_json(product: Product) -> dict[str, Any]:
     """One store row of a card."""
@@ -155,7 +176,8 @@ def card_json(card: Card) -> dict[str, Any]:
     best = card.best
     return {
         "id": card.id,
-        "name": card.product.name,
+        "name": display_name(card.product.name),
+        "stores": len({o.store for o in card.offers}),
         "category": card.product.category,
         "subcategory": card.product.subcategory,
         # Only codes that mix letters and digits (V531-012R): bare store SKUs ("11708",
@@ -224,10 +246,24 @@ def create_app(
         """Search and group (blocking: runs in a worker thread)."""
         conn = connect()
         result = hybrid_search(conn, q, filters=filters, limit=RESULT_LIMIT, vectors=vectors)
-        cards = group_products(conn, [(h.product, h.signals) for h in result.hits])
+        hits = [(h.product, h.signals) for h in result.hits]
+        if not q.strip() and sort == "stores":
+            # Browsing without a query: the products most stores carry, not the cheapest 24.
+            hits = browse_most_stores(conn, filters, RESULT_LIMIT * 3)
+        cards = group_products(conn, hits)
         if sort == "price":
             cards.sort(key=lambda c: (c.best.price_gel is None, c.best.price_gel or 0.0))
-        return result, cards
+        elif sort == "stores":
+            # Most distinct stores first, then in stock, then cheapest.
+            cards.sort(
+                key=lambda c: (
+                    -len({o.store for o in c.offers}),
+                    c.best.in_stock is False,
+                    c.best.price_gel is None,
+                    c.best.price_gel or 0.0,
+                )
+            )
+        return result, cards[:RESULT_LIMIT]
 
     # ----- The page -----
     @app.get("/", include_in_schema=False)
@@ -272,7 +308,7 @@ def create_app(
         min_price: float | None = None,
         max_price: float | None = None,
         in_stock: bool = True,
-        sort: Literal["relevance", "price"] = "relevance",
+        sort: Literal["relevance", "price", "stores"] = "relevance",
     ) -> dict[str, Any]:
         """Catalog results for the page, grouped into cards. The search itself blocks
         (SQLite, one embedding call), so it runs in a worker thread."""
@@ -299,7 +335,7 @@ def create_app(
         min_price: float | None = None,
         max_price: float | None = None,
         in_stock: bool = True,
-        sort: Literal["relevance", "price"] = "relevance",
+        sort: Literal["relevance", "price", "stores"] = "relevance",
         ai: bool = True,
     ) -> StreamingResponse:
         """Server-sent events for the slow parts (see module docstring)."""
