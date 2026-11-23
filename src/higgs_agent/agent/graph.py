@@ -306,6 +306,7 @@ def guard(state: AgentState, config: RunnableConfig) -> dict[str, Any]:
         "calls": facts["calls"],
         "web_used": True,
         "guarded": True,
+        "settled": None,  # with web results to compare, the model's new answer decides
     }
 
 
@@ -448,17 +449,7 @@ def after_agent(state: AgentState, config: RunnableConfig) -> Literal["tools", "
     last = state["messages"][-1]
     if isinstance(last, AIMessage) and last.tool_calls and state["calls"] < MAX_TOOL_CALLS:
         return "tools"
-    few = state["good_matches"] is not None and state["good_matches"] < ENOUGH_MATCHES
-    web_ok = config["configurable"]["toolbox"].web_enabled
-    if (
-        few
-        and web_ok
-        and not state["web_used"]
-        and not state["guarded"]
-        and state["calls"] < MAX_TOOL_CALLS
-    ):
-        return "guard"
-    return "answer"
+    return "guard" if _needs_guard(state, config) else "answer"
 
 
 def after_guard(state: AgentState) -> Literal["agent", "answer"]:
@@ -466,9 +457,26 @@ def after_guard(state: AgentState) -> Literal["agent", "answer"]:
     return "agent" if any(f.product.source == "web" for f in state["found"]) else "answer"
 
 
-def after_tools(state: AgentState) -> Literal["agent", "answer"]:
-    """A price check settled the pick -> answer at once; else the model reads the results."""
-    return "answer" if state["settled"] is not None else "agent"
+def after_tools(state: AgentState, config: RunnableConfig) -> Literal["agent", "guard", "answer"]:
+    """A price check settled the pick -> answer at once, unless the web guardrail still
+    has to run (fewer than ENOUGH_MATCHES good matches and no web search yet: measured
+    2026-11-24, BC547 skipped it this way). Otherwise the model reads the results."""
+    if state["settled"] is None:
+        return "agent"
+    return "guard" if _needs_guard(state, config) else "answer"
+
+
+def _needs_guard(state: AgentState, config: RunnableConfig) -> bool:
+    """Fewer than ENOUGH_MATCHES good matches, the web allowed and not searched, a call left."""
+    few = state["good_matches"] is not None and state["good_matches"] < ENOUGH_MATCHES
+    web_ok = config["configurable"]["toolbox"].web_enabled
+    return (
+        few
+        and web_ok
+        and not state["web_used"]
+        and not state["guarded"]
+        and state["calls"] < MAX_TOOL_CALLS
+    )
 
 
 # ===== Graph =====
@@ -488,8 +496,11 @@ def build_graph():  # returns LangGraph's compiled graph
     )
     # guard -> agent when the web found products (the model answers again), else -> answer.
     graph.add_conditional_edges("guard", after_guard, {"agent": "agent", "answer": "answer"})
-    # tools -> answer when a price check settled the pick, else back to the model.
-    graph.add_conditional_edges("tools", after_tools, {"agent": "agent", "answer": "answer"})
+    # tools -> answer when a price check settled the pick (-> guard first if the web
+    # guardrail is due), else back to the model.
+    graph.add_conditional_edges(
+        "tools", after_tools, {"agent": "agent", "guard": "guard", "answer": "answer"}
+    )
     graph.add_edge("answer", END)  # one recommendation per question
     return graph.compile()
 

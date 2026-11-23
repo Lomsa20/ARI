@@ -444,3 +444,42 @@ def test_live_change_needs_a_read_price():
     p = product("MSI RTX 5060", 1599.0)
     assert Live(p, read_price(lambda u: Page(u, page("MSI", 1579)), p.url), 0.1).changed
     assert not Live(p, read_price(lambda u: Page(u, page("MSI", 1599)), p.url), 0.1).changed
+
+
+def test_the_guardrail_also_follows_a_settled_price_check(catalog, gpus):
+    """ "ESP32": 1 good match. The model checks the board's price (which would settle the
+    pick), but the web hasn't been searched: code searches it and the model answers
+    again with both to choose from (measured 2026-11-24: BC547 skipped the web this way)."""
+    board = gpus["ESP32"]
+    web = [product("ESP32-S3 DevKitC", 22.0, store="chip.ge", source="web", in_stock=True)]
+    chat = ScriptedChat(tool_call("check_price", url=board.url), answer_json(1))
+    box = toolbox(catalog, web=web, pages={board.url: page("ESP32 DevKit", 25)})
+    events = run("ESP32", chat, box)
+    starts = [(e["name"], e["by"]) for e in events if e["type"] == "tool_start"]
+    assert starts == [("check_price", "model"), ("search_web", "code")]
+    assert len(chat.calls) == 2 and answer_of(events).index == 0
+
+
+def test_the_live_step_has_a_deadline():
+    """A store page slower than the step's deadline keeps its catalog price ("no answer
+    within ..."); the step doesn't wait for it."""
+    import threading
+    import time as clock
+
+    clear_cache()
+    slow = product("Slow card", 100.0, store="slow.ge")
+
+    def fetcher(_store):
+        """A store that answers after 0.5 s."""
+
+        def fetch(url):
+            """Wait, then a page (an Event, not time.sleep: conftest makes sleep a no-op)."""
+            threading.Event().wait(0.5)
+            return Page(url, page("Slow", 90))
+
+        return fetch
+
+    started = clock.monotonic()
+    (live,) = check_live([slow], fetcher_factory=fetcher, deadline=0.1)
+    assert clock.monotonic() - started < 0.4
+    assert not live.check.read and live.check.error == "no answer within 0.1 s"

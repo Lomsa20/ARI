@@ -18,7 +18,7 @@ from __future__ import annotations
 import threading
 import time
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass
 
 from higgs_agent.agent.tools import Check, read_price
@@ -27,6 +27,10 @@ from higgs_agent.scrapers.http import Page, PoliteClient
 
 LIVE_COUNT = 5  # top results checked live before the agent runs
 LIVE_TIMEOUT_S = 3  # per page: a person is waiting; a slow store keeps its catalog price
+# The whole live step: pages answering later (robots.txt first, the ~1 request/s pace of
+# a store with several top results) keep their catalog price this time; their result
+# still lands in the cache for the next search. Measured 2026-11-24: one step took 17 s.
+LIVE_DEADLINE_S = 5
 CACHE_SECONDS = 900  # 15 minutes
 
 _cache: dict[str, tuple[float, Check]] = {}  # url -> (when, result); shared by all requests
@@ -77,11 +81,13 @@ def check_live(
     products: list[Product],
     *,
     fetcher_factory: Callable[[str], Callable[[str], Page]] = default_fetcher,
+    deadline: float = LIVE_DEADLINE_S,
 ) -> list[Live]:
     """Check each product's store page now (cache first), in parallel across stores.
 
-    Returns one Live per product, in the given order. Never raises: a failure is a Check
-    with an error. Side effects: up to len(products) page fetches; fills the cache.
+    Returns one Live per product, in the given order, within `deadline` seconds. Never
+    raises: a failure or a page still loading at the deadline is a Check with an error.
+    Side effects: up to len(products) page fetches; fills the cache.
     """
     results: dict[str, Live] = {}
     to_fetch: dict[str, list[Product]] = {}  # store -> its products to fetch, in order
@@ -93,21 +99,25 @@ def check_live(
         else:
             to_fetch.setdefault(p.store, []).append(p)
 
-    def store_worker(items: list[Product]) -> list[Live]:
-        """One store's pages, one after another (its polite pace)."""
+    def store_worker(items: list[Product]) -> None:
+        """One store's pages, one after another (its polite pace); each result is
+        recorded as soon as it is read."""
         fetch = fetcher_factory(items[0].store)
-        done = []
         for p in items:
             started = time.monotonic()
             check = read_price(fetch, p.url)
-            done.append(Live(p, check, round(time.monotonic() - started, 2)))
             _cache[p.url] = (time.monotonic(), check)
-        return done
+            results[p.url] = Live(p, check, round(time.monotonic() - started, 2))
 
-    with ThreadPoolExecutor(max_workers=max(1, len(to_fetch))) as pool:
-        for batch in pool.map(store_worker, to_fetch.values()):
-            for live in batch:
-                results[live.product.url] = live
+    if to_fetch:
+        pool = ThreadPoolExecutor(max_workers=len(to_fetch))
+        futures = [pool.submit(store_worker, items) for items in to_fetch.values()]
+        wait(futures, timeout=deadline)  # the whole step's limit
+        pool.shutdown(wait=False)  # late pages finish in the background (into the cache)
+    for p in products:  # pages not read by the deadline: the catalog price stays
+        results.setdefault(
+            p.url, Live(p, Check(None, None, f"no answer within {deadline:g} s"), deadline)
+        )
     return [results[p.url] for p in products]
 
 
