@@ -290,11 +290,30 @@ def hybrid_search(
     # product is wanted: products filed there rank above ones that only mention the words.
     wanted_categories = [c.category for c in concepts if c.category]
 
-    def result(kind: Kind, hits: list[Hit], note: str, **extra: object) -> HybridResult:
-        """Build the HybridResult (common fields filled in)."""
+    def result(
+        kind: Kind,
+        hits: list[Hit],
+        note: str,
+        *,
+        relaxed: list[str] | None = None,
+        exact_count: int = 0,
+    ) -> HybridResult:
+        """Build the HybridResult (common fields filled in).
+
+        relaxed and exact_count are named with their types (not **kwargs), so a type
+        checker can verify every call.
+        """
         if did_you_mean:
             note = f'Did you mean "{did_you_mean}"? {note}'
-        return HybridResult(kind, hits[:limit], note, parsed, did_you_mean=did_you_mean, **extra)
+        return HybridResult(
+            kind,
+            hits[:limit],
+            note,
+            parsed,
+            did_you_mean=did_you_mean,
+            relaxed=relaxed or [],
+            exact_count=exact_count,
+        )
 
     # A request with no words (only a budget, or empty) from the web page: browse the
     # filters, cheapest first.
