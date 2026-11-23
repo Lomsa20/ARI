@@ -45,7 +45,8 @@ from higgs_agent.catalog import db
 from higgs_agent.catalog.grouping import Card, group_products
 from higgs_agent.catalog.models import Product
 from higgs_agent.catalog.normalize import display_name, price_in_gel
-from higgs_agent.config import AI_PRODUCTS, WEB_SEARCH_ENABLED
+from higgs_agent.catalog.performance import score_of
+from higgs_agent.config import AI_PRODUCTS, WEB_SEARCH_ENABLED, load_stores
 from higgs_agent.scrapers.http import (
     BlockedError,
     Page,
@@ -53,7 +54,7 @@ from higgs_agent.scrapers.http import (
     RobotsDisallowed,
     UnreachableError,
 )
-from higgs_agent.scrapers.jsonld import extract_jsonld
+from higgs_agent.scrapers.selectors import extract_product
 from higgs_agent.search.hybrid import HybridResult, VectorSearch, hybrid_search
 from higgs_agent.search.keyword import Filters
 from higgs_agent.search.web import WebSearchUnavailable, search_web
@@ -173,6 +174,9 @@ class Toolbox:
     fetch_page: Callable[[str], Page]  # raises on HTTP, robots.txt or bot-protection errors
     base_filters: Filters = field(default_factory=Filters)  # the web page's filter panel
     web_enabled: bool = True
+    # A Georgian store the web search found that isn't in config/stores.yaml: queued as a
+    # discovery candidate (`higgs discover` vets it). Default: do nothing.
+    new_store: Callable[[str], None] = lambda _domain: None
 
 
 def default_toolbox(
@@ -199,6 +203,7 @@ def default_toolbox(
         web_search=lambda query: search_web(query, conn=connect()),
         fetch_page=lambda url: client.fetch(url, use_cache=False),  # live, never the cache
         web_enabled=web_enabled,
+        new_store=lambda domain: db.add_candidate(connect(), domain, "agent web search"),
     )
 
 
@@ -353,6 +358,9 @@ def web_search(args: SearchWeb, facts: Mapping[str, Any], toolbox: Toolbox, numb
         return Outcome(f"Web search: {reason}.", "failed", {"reason": reason},
                        facts={"web_used": True})  # fmt: skip
 
+    known = {s.domain for s in load_stores()}
+    for store in {p.store for p in products} - known:
+        toolbox.new_store(store)  # logged as a discovery candidate, never added directly
     start = len(facts["found"])
     found = [Found(p, 1, f"w-{i}", number) for i, p in enumerate(products)]
     checks = {start + i: Check(p.price_gel, p.in_stock) for i, p in enumerate(products)}
@@ -402,8 +410,8 @@ def read_price(fetch_page: Callable[[str], Page], url: str) -> Check:
         return Check(None, None, "the store blocks automated access")
     except (requests.RequestException, UnreachableError) as e:
         return Check(None, None, f"the page didn't load: {str(e)[:80]}")
-    draft = extract_jsonld(page.text, page.url)
-    if draft is None:  # no schema.org Product with a price (a store without JSON-LD)
+    draft, _source = extract_product(page.text, page.url)  # JSON-LD, else the store's selectors
+    if draft is None:  # no product data the scraper can read (a store with neither)
         return Check(None, None, "no product data on the page")
     price = price_in_gel(draft.price, draft.currency, url=page.url)  # None if not GEL
     if price is None:
@@ -454,6 +462,8 @@ def product_line(n: int, item: Found) -> str:
         parts.append(f"{item.stores} stores")
     if p.in_stock is False:
         parts.append("out of stock")
+    if score := score_of(p):  # GPUs and CPUs: relative performance (RTX 4060 / Ryzen 5 5600 = 100)
+        parts.append(f"score {score.score}")
     parts.append(short_url(p.url))
     return " | ".join(parts)
 

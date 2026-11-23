@@ -1,30 +1,38 @@
-r"""The shopping agent: qwen3:8b decides which tools to call, in a LangGraph loop.
+r"""The shopping agent: code does the fixed steps, qwen3:8b makes the judgment calls.
 
-The same agent <-> tools loop as course 11. MultiAgent/1_tool_calling_agent.py, changed
-for a laptop CPU and for trust:
-  - our own tools node instead of the prebuilt ToolNode: it runs the calls one at a time,
-    applies the rules in agent/tools.py, and reports each call as it starts and ends, so
-    the web page can show them live;
-  - at most MAX_TOOL_CALLS tool calls per question (the loop-with-a-cap pattern of course
-    10. LangGraph/10_iterative_research.py);
-  - the model's check_price call names its pick. When the check settles it (page read, in
-    stock, within budget), the question ends without asking the model again: code says
-    why from the facts and writes the sentence from a template (ai_pick.py). Only when no
-    check settled it does the model answer itself, with JSON {"product", "reason"}.
+One question, in order (brief part 6, 2026-11-23):
+  1. code: the catalog search (the same ranked list the page shows);
+  2. code: a live check of the top LIVE_COUNT results' store pages (agent/live.py), and
+     the budget rule over every match (search/budget.py) when the request has a budget;
+  3. the model gets the request and the top results, numbered and compact (price, store,
+     stock, performance score), and decides which tools it needs, if any:
+     search_catalog (search again), search_web (fewer than 3 good matches only),
+     check_price (a result not checked yet). Then it answers with the structured pick
+     {"product", "reason"}; code writes the sentence (ai_pick.py templates), or the
+     budget answer ("Best within budget" / "Best value") for budget requests.
+
+The loop is course 11. MultiAgent/1_tool_calling_agent.py's agent <-> tools, with:
+  - our own tools node: one call at a time, the rules of agent/tools.py, each call
+    reported as it starts and ends;
+  - at most MAX_TOOL_CALLS tool calls (the cap of course 10_iterative_research.py);
+  - a guardrail: fewer than 3 good matches and no search_web from the model -> code
+    runs it and the model answers again with the web results (the guard node);
+  - a time limit: past LOOP_TIMEOUT_S, or a tool call that doesn't parse, the loop stops
+    and the fixed pipeline answers instead (the budget rule, else the structured pick).
 
 Graph:
-  START -> agent -(tool calls, under the cap)-> tools -(a check settled the pick)-> answer -> END
-             ^  \-(no tool calls, or cap reached)--------------------------------> answer
-             \--------------------------------------(otherwise)- tools
+  START -> agent -(tool calls)-> tools -(a check settled the pick)-> answer -> END
+             ^  \-(answered; few matches, no web yet)-> guard -(web found)-> agent
+             |   \-(answered)--------------------------------------------> answer
+             \------------------------------------------- tools / guard
 
-The answer node adds the price check itself (by="code") when the model skipped it and a
-call is left, so the price recommended is a live one whenever the cap allows.
-
-run_agent() yields events as they happen (LangGraph's "custom" stream mode; course
-16_research_with_tavily.py streams "updates" the same way):
-  {"type": "model"}                        after each model call: seconds and tokens
-  {"type": "tool_start"} {"type": "tool_done"}  around each tool call (tools.run_tool)
-  {"type": "answer"}                       once, at the end
+run_agent() yields events as they happen (LangGraph "custom" stream mode, and code's own
+steps before the loop):
+  {"type": "catalog"}   {"type": "live"}           code's search and live check
+  {"type": "model"}                                after each model call
+  {"type": "tool_start"} {"type": "tool_done"}     around each tool call
+  {"type": "fallback"}                             the loop stopped (time, bad tool call)
+  {"type": "answer"}                               once, at the end
 The web page turns them into server-sent events (web/app.py); `higgs ask` prints them.
 
 Pipeline position: scrape -> catalog -> search -> [agent].
@@ -32,6 +40,7 @@ Pipeline position: scrape -> catalog -> search -> [agent].
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import operator
 import re
@@ -49,7 +58,9 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from pydantic import ValidationError
 
+from higgs_agent.agent.live import LIVE_COUNT, Live, check_live
 from higgs_agent.agent.tools import (
+    ENOUGH_MATCHES,
     MAX_TOOL_CALLS,
     REFUSALS,
     TOOL_SCHEMAS,
@@ -58,6 +69,8 @@ from higgs_agent.agent.tools import (
     Outcome,
     Toolbox,
     confirms,
+    good_count,
+    product_line,
     run_tool,
 )
 from higgs_agent.ai_pick import (
@@ -69,30 +82,38 @@ from higgs_agent.ai_pick import (
     proven_reason,
     resolve_pick,
     strip_think,
+    structured_pick_async,
     supported_reasons,
 )
 from higgs_agent.catalog.models import Product
+from higgs_agent.search import budget as budget_rule
 from higgs_agent.search.keyword import parse_request
 
 log = logging.getLogger(__name__)
 
 AGENT_MAX_TOKENS = 150  # per model call: a tool call with a long link is ~70 tokens
-RECURSION_LIMIT = 12  # graph steps; a question needs at most 4 agent + 3 tools + 1 answer
+RECURSION_LIMIT = 16  # graph steps; a question needs at most 5 agent + 3 tools + guard + answer
+LOOP_TIMEOUT_S = 40  # the model loop's time limit; past it, the fixed pipeline answers
 
 # Kept short: the model reads this (and the tool descriptions) on every call, at ~35-40
 # tokens/s on the laptop CPU. Ollama caches the reading between questions, because the
 # prompt always starts with exactly these words.
 AGENT_PROMPT = (
-    "You help people buy tech products in Georgian online stores. Use the tools:\n"
-    "1. search_catalog first, with the product words of the request (keep model codes) "
-    "and max_price if the user gave a budget.\n"
-    "2. search_web only if search_catalog found fewer than 3 good matches.\n"
-    "3. Choose the product that fits the request best (the cheapest if the user asks for "
-    "cheap) and call check_price with its link.\n"
-    f"At most {MAX_TOOL_CALLS} tool calls. If you answer without check_price, reply only "
-    'with JSON: {"product": <number>, "reason": "best_match"|"cheapest"|"only_in_stock"|'
-    '"most_stores"|"exact_part"|"none_fits"}; product 0 if nothing fits.'
+    "You help people buy tech products in Georgian online stores. You get a request and "
+    "the catalog's top results, numbered (prices were just checked on the store pages "
+    "where possible; score = performance, RTX 4060 or Ryzen 5 5600 = 100).\n"
+    "Use a tool only if it helps: search_catalog to search again (other words, a budget, "
+    "a category); search_web only if there are fewer than 3 good matches; check_price for "
+    "a result not checked yet.\n"
+    f"At most {MAX_TOOL_CALLS} tool calls. Then answer only with JSON: "
+    '{"product": <number>, "reason": "best_match"|"cheapest"|"only_in_stock"|'
+    '"most_stores"|"exact_part"|"none_fits"}; product 0 if nothing fits. For a budget, '
+    "prefer the highest score that fits it."
 )
+
+
+class AgentFallback(Exception):
+    """The model loop can't go on (a tool call that doesn't parse): use the fixed pipeline."""
 
 
 # ===== State =====
@@ -131,23 +152,44 @@ class AgentState(TypedDict):
     web_used: bool  # search_web ran (at most once)
     last_checked: int | None  # found index of the last check_price
     settled: int | None  # found index a price check confirmed: the pick
+    guarded: bool  # the web guardrail ran (once)
+    budget: budget_rule.BudgetPick | None  # the budget rule's pick, for budget requests
     answer: Answer | None
 
 
-def initial_state(request: str, max_price: float | None = None) -> AgentState:
-    """The state a question starts from: the system prompt and the user's request."""
+def initial_state(
+    request: str,
+    max_price: float | None = None,
+    *,
+    found: list[Found] | None = None,
+    checks: dict[int, Check] | None = None,
+    good: int | None = None,
+    budget: budget_rule.BudgetPick | None = None,
+) -> AgentState:
+    """The state a question starts from: the system prompt, and the request with code's
+    catalog results (found, numbered from 1; checks: their live page reads)."""
+    found = found or []
+    intro = request
+    if good is not None:
+        lines = [product_line(i + 1, f) for i, f in enumerate(found)]
+        head = (
+            f"Catalog: {good} good matches" if good else "Catalog: no good match; closest products"
+        )
+        intro = f"Request: {request}\n\n{head}:\n" + "\n".join(lines or ["(nothing)"])
     return {
-        "messages": [SystemMessage(AGENT_PROMPT), HumanMessage(request)],
+        "messages": [SystemMessage(AGENT_PROMPT), HumanMessage(intro)],
         "request": request,
-        "found": [],
-        "checks": {},
+        "found": found,
+        "checks": checks or {},
         "calls": 0,
         "rounds": 0,
-        "good_matches": None,
+        "good_matches": good,
         "max_price": max_price,
         "web_used": False,
         "last_checked": None,
         "settled": None,
+        "guarded": False,
+        "budget": budget,
         "answer": None,
     }
 
@@ -185,6 +227,9 @@ async def agent(state: AgentState, config: RunnableConfig) -> dict[str, Any]:
     started = time.monotonic()
     reply = await model.ainvoke(state["messages"])
     seconds = round(time.monotonic() - started, 2)
+    if getattr(reply, "invalid_tool_calls", None):
+        # A tool call whose JSON didn't parse: stop and let the fixed pipeline answer.
+        raise AgentFallback(f"tool call didn't parse: {reply.invalid_tool_calls[0].get('error')}")
     usage = getattr(reply, "usage_metadata", None) or {}
     get_stream_writer()({
         "type": "model", "round": state["rounds"] + 1, "seconds": seconds, "forced": forced,
@@ -240,6 +285,30 @@ def tools(state: AgentState, config: RunnableConfig) -> dict[str, Any]:
     }
 
 
+def guard(state: AgentState, config: RunnableConfig) -> dict[str, Any]:
+    """The web guardrail: the model answered without search_web although the catalog has
+    fewer than ENOUGH_MATCHES good matches, so code runs it (by="code") and shows the
+    results to the model, which answers again. Side effects: one web search; events."""
+    toolbox: Toolbox = config["configurable"]["toolbox"]
+    facts = _facts(state)
+    facts["calls"] += 1
+    query = parse_request(state["request"]).search_text or state["request"]
+    outcome = run_tool("search_web", {"query": query}, facts, toolbox, number=facts["calls"],
+                       by="code", report=get_stream_writer())  # fmt: skip
+    _apply(facts, outcome)
+    note = HumanMessage(
+        f"The app searched the web for you:\n{outcome.text}\nAnswer again with the JSON."
+    )
+    return {
+        "messages": [note],
+        "found": facts["found"][len(state["found"]) :],
+        "checks": {i: c for i, c in facts["checks"].items() if state["checks"].get(i) is not c},
+        "calls": facts["calls"],
+        "web_used": True,
+        "guarded": True,
+    }
+
+
 def answer(state: AgentState, config: RunnableConfig) -> dict[str, Any]:
     """Write the recommendation: which product, a reason the facts support, a sentence.
 
@@ -255,6 +324,13 @@ def answer(state: AgentState, config: RunnableConfig) -> dict[str, Any]:
     facts = _facts(state)
     request = state["request"]
     words = TEMPLATES[language_of(request)]
+
+    # A budget request: the budget rule decides (fastest within budget, best value), not
+    # the model's pick; the model's tool use (web, refined search) still shaped the list.
+    if state["budget"] is not None:
+        result = budget_answer(state["budget"], request, facts["found"])
+        report({"type": "answer", "answer": result, "found": facts["found"]})
+        return {"answer": result}
 
     # Step 1: the pick.
     index, claimed = _choice(state)
@@ -314,13 +390,15 @@ def _choice(state: AgentState) -> tuple[int | None, Reason | None]:
     found = state["found"]
     if state["settled"] is not None:
         return state["settled"], None
-    last = state["messages"][-1]
-    pick = parse_pick(last.content) if isinstance(last, AIMessage) else None
+    # The model's last reply (after a guardrail web search that found nothing, the last
+    # message is the guardrail's note; the model's answer before it still stands).
+    last = next((m for m in reversed(state["messages"]) if isinstance(m, AIMessage)), None)
+    pick = parse_pick(last.content) if last is not None else None
     if pick is not None and pick.reason == "none_fits":
         return None, "none_fits"
     if pick is not None and 1 <= pick.product <= len(found):
         return pick.product - 1, pick.reason
-    log.info("agent answer unusable (%r); using a fallback", last.content)
+    log.info("agent answer unusable (%r); using a fallback", last.content if last else None)
     if state["last_checked"] is not None:
         return state["last_checked"], None
     return next((i for i, f in enumerate(found) if f.good), None), None
@@ -364,12 +442,28 @@ def _batch(facts: dict[str, Any], index: int) -> tuple[list[int], list[Product],
 
 
 # ===== Routing =====
-def after_agent(state: AgentState) -> Literal["tools", "answer"]:
-    """Tool calls (and calls left) -> run them; otherwise the model has answered -> answer."""
+def after_agent(state: AgentState, config: RunnableConfig) -> Literal["tools", "guard", "answer"]:
+    """Tool calls (and calls left) -> run them. An answer with fewer than ENOUGH_MATCHES
+    good matches and no web search yet -> the guardrail. Otherwise -> answer."""
     last = state["messages"][-1]
     if isinstance(last, AIMessage) and last.tool_calls and state["calls"] < MAX_TOOL_CALLS:
         return "tools"
+    few = state["good_matches"] is not None and state["good_matches"] < ENOUGH_MATCHES
+    web_ok = config["configurable"]["toolbox"].web_enabled
+    if (
+        few
+        and web_ok
+        and not state["web_used"]
+        and not state["guarded"]
+        and state["calls"] < MAX_TOOL_CALLS
+    ):
+        return "guard"
     return "answer"
+
+
+def after_guard(state: AgentState) -> Literal["agent", "answer"]:
+    """Web results found -> the model answers again with them; none -> answer."""
+    return "agent" if any(f.product.source == "web" for f in state["found"]) else "answer"
 
 
 def after_tools(state: AgentState) -> Literal["agent", "answer"]:
@@ -386,31 +480,158 @@ def build_graph():  # returns LangGraph's compiled graph
     graph.add_node("tools", tools)  # runs its tool calls under the rules
     graph.add_node("answer", answer)  # code writes the recommendation
     graph.add_edge(START, "agent")  # every question starts with the model
-    # agent -> tools while the model calls tools (and calls are left), else -> answer.
-    graph.add_conditional_edges("agent", after_agent, {"tools": "tools", "answer": "answer"})
+    graph.add_node("guard", guard)  # code's web search when the model skipped it
+    # agent -> tools while the model calls tools; -> guard when it answered with few
+    # matches and no web search; else -> answer.
+    graph.add_conditional_edges(
+        "agent", after_agent, {"tools": "tools", "guard": "guard", "answer": "answer"}
+    )
+    # guard -> agent when the web found products (the model answers again), else -> answer.
+    graph.add_conditional_edges("guard", after_guard, {"agent": "agent", "answer": "answer"})
     # tools -> answer when a price check settled the pick, else back to the model.
     graph.add_conditional_edges("tools", after_tools, {"agent": "agent", "answer": "answer"})
     graph.add_edge("answer", END)  # one recommendation per question
     return graph.compile()
 
 
+def budget_answer(pick: budget_rule.BudgetPick, request: str, found: list[Found]) -> Answer:
+    """The budget rule's pick as the agent's Answer (search/budget.py templates), with
+    "price checked just now" when its store page was read during this question."""
+    lang = language_of(request)
+    text = budget_rule.answer(pick, lang)
+    product = pick.best or pick.over
+    checked = product is not None and product.url in pick.live_urls
+    if checked:
+        text += TEMPLATES[lang]["checked"]
+    index = next((i for i, f in enumerate(found) if product and f.product.url == product.url), None)
+    return Answer(text, f"budget_{pick.budget.intent}", index, product, checked)
+
+
+def _with_live(product: Product, live: dict[str, Live]) -> Product:
+    """The product with the price and stock its page showed now (if it was read)."""
+    hit = live.get(product.url)
+    if hit is None or not hit.check.read:
+        return product
+    update: dict[str, Any] = {"price_gel": hit.check.price}
+    if hit.check.in_stock is not None:
+        update["in_stock"] = hit.check.in_stock
+    return product.model_copy(update=update)
+
+
 async def run_agent(
-    request: str, *, llm: BaseChatModel, toolbox: Toolbox
+    request: str,
+    *,
+    llm: BaseChatModel,
+    toolbox: Toolbox,
+    time_limit: float = LOOP_TIMEOUT_S,
+    live: Any = check_live,
 ) -> AsyncIterator[dict[str, Any]]:
     """Answer one question, yielding the events of the module docstring as they happen.
 
-    The user's own budget is parsed by code ("under 2000 GEL", "2000 ლარამდე"; never by
-    the model) and becomes a filter: the model's max_price can only lower it.
-    Side effects: model calls, catalog searches, at most one web search, page fetches.
+    The user's own budget is parsed by code ("under 2000 GEL", "2000 ლარამდე", "$700";
+    never by the model) and becomes a filter: the model's max_price can only lower it.
+    live: the live-check function (tests pass a fake). Side effects: catalog searches,
+    page fetches, model calls, at most one web search.
     """
-    budget = parse_request(request).max_price
-    if budget is not None and toolbox.base_filters.max_price is None:
-        toolbox = replace(toolbox, base_filters=replace(toolbox.base_filters, max_price=budget))
+    limit = parse_request(request).max_price
+    if limit is not None and toolbox.base_filters.max_price is None:
+        toolbox = replace(toolbox, base_filters=replace(toolbox.base_filters, max_price=limit))
+
+    # ----- Step 1 (code): the catalog search -----
+    started = time.monotonic()
+    result, cards = await asyncio.to_thread(toolbox.search, request, toolbox.base_filters)
+    good = good_count(result, cards)
+    found = [
+        Found(c.best, len({o.store for o in c.offers}), c.id, 0, result.good)
+        for c in cards[:LIVE_COUNT]
+    ]
+    yield {"type": "catalog", "good": good, "total": len(cards), "shown": len(found),
+           "seconds": round(time.monotonic() - started, 2)}  # fmt: skip
+
+    # ----- Step 2 (code): live prices of the top results, and the budget rule -----
+    intent = budget_rule.parse_budget(request)
+    usable = result.kind in ("exact", "match", "over_budget")  # real matches (or over budget)
+    first_pick = budget_rule.pick([c.best for c in cards], intent) if usable else None
+    to_check = [f.product for f in found]
+    for extra in (first_pick.best, first_pick.value) if first_pick else ():
+        if extra is not None and all(extra.url != p.url for p in to_check):
+            to_check.append(extra)  # the budget picks get a live price too
+    started = time.monotonic()
+    lives = await asyncio.to_thread(live, to_check)
+    yield {"type": "live", "results": lives, "seconds": round(time.monotonic() - started, 2)}
+    by_url = {x.product.url: x for x in lives}
+    checks = {
+        i: by_url[f.product.url].check for i, f in enumerate(found) if f.product.url in by_url
+    }
+    # The model sees the prices and stock the pages show now, not the catalog's.
+    found = [replace(f, product=_with_live(f.product, by_url)) for f in found]
+    pick_now = None
+    if first_pick is not None:  # again with the live prices and stock
+        pick_now = budget_rule.pick([_with_live(c.best, by_url) for c in cards], intent)
+        if pick_now is not None:
+            pick_now.live_urls = {u for u, x in by_url.items() if x.check.read}
+
+    # ----- Step 3: the model loop, with a time limit -----
     config: RunnableConfig = {
         "configurable": {"llm": llm, "toolbox": toolbox},  # read by the nodes; tests pass stubs
         "recursion_limit": RECURSION_LIMIT,
     }
-    start = initial_state(request, toolbox.base_filters.max_price)
-    # stream_mode="custom": only what the nodes send through get_stream_writer().
-    async for event in build_graph().astream(start, config, stream_mode="custom"):
-        yield event
+    state = initial_state(request, toolbox.base_filters.max_price, found=found, checks=checks,
+                          good=good, budget=pick_now)  # fmt: skip
+    queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
+
+    async def pump() -> None:
+        """Run the graph and pass its events on (stream_mode="custom": what the nodes
+        send through get_stream_writer()). Its own task, so the time limit can stop it."""
+        try:
+            async for event in build_graph().astream(state, config, stream_mode="custom"):
+                await queue.put(("event", event))
+            await queue.put(("done", None))
+        except AgentFallback as e:
+            await queue.put(("fallback", str(e)))
+        except Exception as e:  # noqa: BLE001 - handed to the reader, which re-raises it
+            await queue.put(("error", e))
+
+    task = asyncio.create_task(pump())
+    deadline = time.monotonic() + time_limit
+    stop: str | None = None
+    try:
+        while True:
+            try:
+                kind, value = await asyncio.wait_for(
+                    queue.get(), max(deadline - time.monotonic(), 0.01)
+                )
+            except TimeoutError:
+                stop = f"the model loop passed {time_limit:g} s"
+                break
+            if kind == "event":
+                yield value
+            elif kind == "done":
+                return
+            elif kind == "fallback":
+                stop = value
+                break
+            else:
+                raise value
+    finally:
+        task.cancel()  # stops the model if it is still thinking (a new search, the limit)
+
+    # ----- Fallback: the fixed pipeline answers -----
+    yield {"type": "fallback", "reason": stop}
+    log.info("agent fallback: %s", stop)
+    if pick_now is not None:
+        answer_ = budget_answer(pick_now, request, found)
+    else:
+        products = [_with_live(f.product, by_url) for f in found]
+        picked = (
+            await structured_pick_async(llm, request, products, [f.stores for f in found])
+            if products
+            else None
+        )
+        if picked is not None and picked.index is not None:
+            answer_ = Answer(picked.text, picked.reason, picked.index, products[picked.index],
+                             products[picked.index].url in by_url)  # fmt: skip
+        else:
+            text = picked.text if picked else TEMPLATES[language_of(request)]["none_fits"]
+            answer_ = Answer(text, picked.reason if picked else "none_fits", None, None, False)
+    yield {"type": "answer", "answer": answer_, "found": found}

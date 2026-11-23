@@ -127,41 +127,36 @@ def test_search_filters_and_price_sort(shop):
     assert over["kind"] == "over_budget" and over["message"]["params"]["cheapest"] == 1549.0
 
 
-def test_stream_shows_each_tool_call_and_the_answer(shop):
-    """Good catalog matches: the agent searches and price-checks; each call is an event as
-    it starts and ends, the web is never searched, and ai_done carries the sentence, the
-    card id for each product number ([n] -> card) and the store link of the pick."""
+def test_stream_shows_each_step_and_the_answer(shop):
+    """Good catalog matches: code's catalog search and live check arrive first (the live
+    one with each offer's price now, "was" when it changed), then the model's tool calls
+    as they start and end, then ai_done with the sentence, the card id per product
+    number ([n] -> card) and the store link of the pick. With 2 good matches (< 3) the
+    model may search the web: it finds nothing, and the web section says so."""
     cheapest = shop.execute("SELECT url FROM products WHERE store = 'comphouse.ge'").fetchone()[0]
     chat = ScriptedChat(
-        tool_call("search_catalog", query="RTX 5060"), tool_call("check_price", url=cheapest)
+        tool_call("search_web", query="RTX 5060"), say('{"product": 1, "reason": "best_match"}')
     )
     web_calls = []
     c = client(shop, llm=chat, web=lambda q, conn=None: web_calls.append(q) or [],
-               pages={cheapest: page("MSI RTX 5060", 1549)})  # fmt: skip
+               pages={cheapest: page("MSI RTX 5060", 1529)})  # fmt: skip
     stream = events(c.get("/api/stream", params={"q": "RTX 5060"}).text)
     names = [name for name, _ in stream]
-    assert names == [
-        "ai_start",
-        "tool_start",
-        "tool_done",
-        "tool_start",
-        "tool_done",
-        "ai_done",
-        "done",
-    ]
-    assert web_calls == []
+    assert names == ["ai_start", "agent_catalog", "live", "tool_start", "web_start", "tool_done",
+                     "web", "ai_done", "done"]  # fmt: skip
+    assert web_calls == ["RTX 5060"]
     data = dict(stream)
-    assert stream[1][1] == {
-        "n": 1,
-        "name": "search_catalog",
-        "args": {"query": "RTX 5060"},
-        "by": "model",
-    }
-    assert stream[2][1]["status"] == "ok" and stream[2][1]["detail"]["good"] == 2
+    assert data["agent_catalog"] == {"good": 2, "total": 2}
+    live = {r["url"]: r for r in data["live"]["results"]}
+    assert live[cheapest] == {"url": cheapest, "price": 1529.0, "in_stock": True, "was": 1549.0,
+                              "status": "ok", "cached": False}  # fmt: skip
+    assert data["live"]["changed"] == 1
+    assert data["tool_done"]["status"] == "failed" and data["web"]["status"] == "unavailable"
     done = data["ai_done"]
     assert len(done["refs"]) == 2 and all(r.startswith("g-") for r in done["refs"])
-    assert done["link"] == {"url": cheapest, "store": "comphouse.ge"}
-    assert done["text"].startswith("[1] ") and "Price checked" in done["text"]
+    assert done["link"]["store"] in ("comphouse.ge", "pcshop.ge") and done["text"].startswith(
+        "[1] "
+    )
 
 
 def test_stream_agent_web_search_fills_the_web_section(shop):

@@ -43,11 +43,13 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from higgs_agent.agent.graph import AGENT_MAX_TOKENS, run_agent
+from higgs_agent.agent.live import Live, check_live
 from higgs_agent.agent.tools import CHECK_TIMEOUT_S, Found, Toolbox
 from higgs_agent.ai_pick import ai_unavailable, make_local_llm
 from higgs_agent.catalog import db
 from higgs_agent.catalog.categories import OUT_OF_SCOPE_CATEGORY, TAXONOMY
 from higgs_agent.catalog.grouping import MATCH_KEY_SQL, Card, group_products
+from higgs_agent.catalog.images import THUMBS_DIR, best_images, thumb_url
 from higgs_agent.catalog.models import Product
 from higgs_agent.catalog.normalize import display_name
 from higgs_agent.config import (
@@ -186,9 +188,14 @@ def offer_json(product: Product) -> dict[str, Any]:
     }
 
 
-def card_json(card: Card) -> dict[str, Any]:
-    """One result card. `cheapest` is the store row to highlight (None if no prices)."""
+def card_json(card: Card, image: str | None = None) -> dict[str, Any]:
+    """One result card. `cheapest` is the store row to highlight (None if no prices).
+
+    image: the original URL of the card's picture (the largest among its stores, see
+    catalog/images.best_images); the page gets its local thumbnails, or none.
+    """
     best = card.best
+    thumb = {"small": thumb_url(image, 160), "large": thumb_url(image, 320)} if image else None
     return {
         "id": card.id,
         "name": display_name(card.product.name),
@@ -199,6 +206,7 @@ def card_json(card: Card) -> dict[str, Any]:
         # "A2") mean nothing to a buyer.
         "part_numbers": [c for c in card.product.part_numbers if _MODEL_CODE.match(c)][:3],
         "image": card.product.image_url,
+        "thumb": thumb,  # local WebP thumbnails (160 and 320 px) or None: category icon
         "offers": [offer_json(o) for o in card.offers],
         "cheapest": best.url if best.price_gel is not None else None,
         "min_price": best.price_gel,
@@ -248,6 +256,10 @@ def create_app(
     times = pick_times or PickTimes()
     app = FastAPI(title="Parts finder", docs_url=None, redoc_url=None)
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+    # Product thumbnails made by `higgs thumbs` (catalog/images.py): local, so the page
+    # shows pictures without calling the stores and works offline.
+    THUMBS_DIR.mkdir(parents=True, exist_ok=True)
+    app.mount("/thumbs", StaticFiles(directory=THUMBS_DIR), name="thumbs")
 
     def filters_from(
         category: list[str], store: list[str], min_price: float | None,
@@ -369,6 +381,10 @@ def create_app(
         filters = filters_from(category, store, min_price, max_price, in_stock)
         found = await run_in_threadpool(search_page, q, filters, sort, page)
         result = found.result
+        # Each card's picture: the largest thumbnailed image among its stores' offers.
+        images = best_images(
+            connect(), [[o.image_url or "" for o in c.offers] for c in found.cards]
+        )
         return {
             "query": q,
             "kind": result.kind,
@@ -377,7 +393,7 @@ def create_app(
             "did_you_mean": result.did_you_mean,
             "relaxed": result.relaxed,
             "budget": result.parsed.max_price,
-            "cards": [card_json(c) for c in found.cards],
+            "cards": [card_json(c, img) for c, img in zip(found.cards, images, strict=True)],
             "page": found.page,
             "pages": found.pages,
             "page_size": RESULT_LIMIT,
@@ -418,7 +434,16 @@ def create_app(
             fetch_page=fetch_page or (lambda url: client.fetch(url, use_cache=False)),
             base_filters=filters,
             web_enabled=web_enabled,
+            # Unknown Georgian stores the agent's web search finds: discovery candidates.
+            new_store=lambda domain: db.add_candidate(connect(), domain, "agent web search"),
         )
+
+    def live_check(products: list[Product]) -> list[Live]:
+        """Code's live check of the top results (agent/live.py); with the test fetch
+        when one was given, so tests read canned pages."""
+        if fetch_page is not None:
+            return check_live(products, fetcher_factory=lambda _store: fetch_page)
+        return check_live(products)
 
     async def _events(
         request: Request, q: str, filters: Filters, sort: str, ai: bool
@@ -437,7 +462,8 @@ def create_app(
         started = time.monotonic()  # timed for the "usually about N s" hint
         web_searched = False
         try:
-            async for step in run_agent(q, llm=make_llm(), toolbox=toolbox_for(filters)):
+            agent = run_agent(q, llm=make_llm(), toolbox=toolbox_for(filters), live=live_check)
+            async for step in agent:
                 if await request.is_disconnected():
                     return  # a new search replaced this one: closing the stream stops the agent
                 web_searched = web_searched or step.get("name") == "search_web"
@@ -502,6 +528,19 @@ def agent_events(step: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
     its card) and `link` (the store page of the pick). Model timings are not sent.
     """
     kind = step["type"]
+    if kind == "catalog":  # code's catalog search: "Searched catalog: 14 found"
+        return [("agent_catalog", {"good": step["good"], "total": step["total"]})]
+    if kind == "live":  # code's live check: each offer's price now, "was" when it changed
+        rows = [
+            {"url": x.product.url, "price": x.check.price, "in_stock": x.check.in_stock,
+             "was": x.product.price_gel if x.changed else None,
+             "status": "ok" if x.check.read else "failed", "cached": x.cached}
+            for x in step["results"]
+        ]  # fmt: skip
+        changed = sum(x.changed for x in step["results"])
+        return [("live", {"results": rows, "changed": changed, "seconds": step["seconds"]})]
+    if kind == "fallback":  # the model loop stopped; the fixed pipeline answered
+        return [("fallback", {"reason": step["reason"]})]
     if kind == "tool_start":
         data = {k: step[k] for k in ("n", "name", "args", "by")}
         extra = [("web_start", {})] if step["name"] == "search_web" else []

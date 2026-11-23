@@ -195,10 +195,13 @@ h1, h2, h3, p { margin: 0; }
   border: 0; padding: 0 4px; border-radius: 4px; background: var(--highlight);
   color: var(--on-highlight); font-weight: 700; cursor: pointer;
 }
-.ai-steps { margin: 8px 0 0; padding-left: 1.4em; color: var(--muted); font-size: 0.92em; }
-.ai-steps li { margin-top: 2px; }
-.ai-steps li.running { color: var(--ink); }
-.ai-steps:empty { display: none; }
+/* The agent's steps under the search box (on the header's sky blue). */
+.agent-steps { margin: 8px 0 0; font-size: 14px; color: var(--on-header); overflow-wrap: anywhere; }
+.agent-steps[hidden] { display: none; }
+/* An offer checked live: a quiet tag; a changed price shows the old one crossed out. */
+.tag.live { color: var(--muted); font-size: 12px; }
+.tag.live.failed { font-style: italic; }
+.price.changed { color: var(--ink); }
 .ai-progress { margin-top: 8px; }
 .ai-panel:not(.writing) .ai-progress { display: none; }
 .progress-track { height: 6px; background: var(--page); border-radius: 3px; overflow: hidden; }
@@ -232,6 +235,20 @@ h1, h2, h3, p { margin: 0; }
   padding: 14px 16px; scroll-margin-top: 16px;
 }
 .card.picked { border-color: var(--highlight); box-shadow: 0 0 0 2px var(--highlight); }
+/* Picture on the left, everything else on the right. */
+.card { display: flex; gap: 16px; align-items: flex-start; }
+.card-body { flex: 1; min-width: 0; }
+/* A fixed light square in both themes: product photos usually have white backgrounds,
+   so they blend into the tile instead of glaring on the dark theme. */
+.thumb {
+  flex: none; width: 96px; height: 96px; border-radius: 8px; background: #ffffff;
+  display: flex; align-items: center; justify-content: center; overflow: hidden;
+  border: 1px solid var(--border);
+}
+.thumb img { width: 100%; height: 100%; object-fit: contain; padding: 4px; }
+.thumb.no-image { background: var(--page); }
+.thumb svg { width: 44px; height: 44px; fill: none; stroke: var(--muted); stroke-width: 1.5;
+  stroke-linecap: round; stroke-linejoin: round; }
 .card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .card-name { font-size: 18px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
 .badge {
@@ -282,6 +299,15 @@ h1, h2, h3, p { margin: 0; }
 @media (max-width: 720px) {
   .title { font-size: 22px; }
   .pager-full { display: none; }  /* phones get "‹ 3 / 118 ›" */
+  .thumb { width: 72px; height: 72px; }
+  .thumb svg { width: 34px; height: 34px; }
+  /* Picture beside the name only; the store rows take the card's full width below, so
+     store names aren't cut short. display: contents makes the body's parts grid items. */
+  .card { display: grid; grid-template-columns: 72px minmax(0, 1fr); column-gap: 12px; }
+  .card-body { display: contents; }
+  .thumb { grid-row: 1 / span 2; }
+  .card-head, .card-meta { grid-column: 2; }
+  .offers { grid-column: 1 / -1; }
   .pager-compact { display: flex; }
   .chips { align-items: flex-start; }
   /* Scroll sideways; a thin scrollbar in the header's colors instead of the white default. */

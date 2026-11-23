@@ -32,6 +32,8 @@
                data-i18n-placeholder="placeholder" placeholder="RTX 4060, Arduino Uno, ვიდეო ბარათი, BC547">
         <button type="submit" class="search-button" data-i18n="search">Search</button>
       </form>
+      <!-- The AI agent's steps, one line, filled in as each step ends -->
+      <p class="agent-steps" id="agent-steps" aria-live="polite" hidden></p>
       <div class="chips" aria-labelledby="chips-label">
         <span id="chips-label" class="chips-label" data-i18n="try">Try</span>
         <div class="chip-list" id="chips"></div>
@@ -117,8 +119,6 @@
             <p class="muted" id="ai-status" aria-live="polite"></p>
           </div>
           <p class="ai-text" id="ai-text" aria-live="polite"></p>
-          <!-- The agent's tool calls, filled in as they happen -->
-          <ol class="ai-steps" id="ai-steps"></ol>
         </div>
       </section>
 

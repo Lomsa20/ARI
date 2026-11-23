@@ -53,28 +53,21 @@ const TEXT = {
     checkedNow: "Price checked just now on the store's page",
     categoryLine: (sub, cat) => (sub ? `${sub} in ${cat}` : cat),
     writing: (s, usual) => `Working… ${s} s (usually about ${usual} s on this computer)`,
-    // The agent's tool calls, one line each: what it did, then what came of it.
-    steps: {
-      search_catalog: (a) => `Searched the catalog for “${a.query}”` +
-        (a.max_price ? `, up to ${money(a.max_price)}` : "") + (a.category ? `, in ${categoryName(a.category)}` : ""),
-      search_web: (a) => `Searched Georgian stores on the web for “${a.query}”`,
-      check_price: (a) => `Checked the price on ${hostOf(a.url)}`,
+    // The agent's steps, one line under the search box, filled in as each step ends.
+    flow: {
+      catalog: (n) => `Searched catalog: ${number(n)} found`,
+      liveRunning: (n) => `Checking ${n} prices live…`,
+      live: (n, c) => `Checked ${n} prices live: ${c} changed`,
+      webRunning: "Searching the web…",
+      web: (n) => `Searched web: ${n} found`,
+      webNone: "Searched web: nothing usable",
+      again: (n) => `Searched again: ${n} found`,
+      price: (store) => `Checked the price on ${store}`,
+      thinking: "Thinking…",
+      picked: "Picked",
+      fallback: "Picked (simple pick: the AI took too long)",
     },
-    byApp: " (added by the app)",
-    results: {
-      search_catalog: (d) => (d.good ? (d.good === 1 ? "1 good match" : `${d.good} good matches`) : "no good match"),
-      search_web: (d) => (d.count === 1 ? "1 product" : `${d.count} products`),
-      check_price: (d) => `${money(d.price)}, ` + (d.in_stock === false ? "out of stock" : d.in_stock ? "in stock" : "stock not stated"),
-      failed: { search_web: "nothing usable", check_price: "couldn't read the page", other: "failed" },
-      refused: (why) => `not run, ${why}`,
-    },
-    rules: {
-      catalog_first: "the catalog comes first", enough_matches: "the catalog had enough matches",
-      web_once: "the web was already searched", unknown_url: "that link wasn't in the results",
-      limit: "limit of 3 tool calls", web_off: "web search is off", unknown_tool: "no such tool",
-      bad_args: "wrong arguments",
-    },
-    seconds: (s) => `${s.toFixed(1)} s`,
+    liveNow: "checked live just now", liveFailed: "couldn't check live", wasPrice: (p) => `was ${p}`,
     webSearching: "Searching Georgian stores on the web…",
     webUnavailable: (r) => `Web search unavailable (${r}).`,
     aiUnavailable: "AI pick unavailable. Start Ollama (ollama serve) and check that qwen3:8b is pulled.",
@@ -119,27 +112,20 @@ const TEXT = {
     checkedNow: "ფასი ახლახან შემოწმდა მაღაზიის გვერდზე",
     categoryLine: (sub, cat) => (sub ? `${cat}: ${sub}` : cat),
     writing: (s, usual) => `მუშაობს… ${s} წმ (ამ კომპიუტერზე ჩვეულებრივ დაახლოებით ${usual} წმ)`,
-    steps: {
-      search_catalog: (a) => `კატალოგში ძიება: „${a.query}“` +
-        (a.max_price ? `, მაქსიმუმ ${money(a.max_price)}` : "") + (a.category ? `, კატეგორია: ${categoryName(a.category)}` : ""),
-      search_web: (a) => `ქართული მაღაზიების ძიება ინტერნეტით: „${a.query}“`,
-      check_price: (a) => `ფასის შემოწმება: ${hostOf(a.url)}`,
+    flow: {
+      catalog: (n) => `კატალოგში ძიება: ნაპოვნია ${number(n)}`,
+      liveRunning: (n) => `${n} ფასის შემოწმება მაღაზიებში…`,
+      live: (n, c) => `${n} ფასი შემოწმდა მაღაზიებში: შეიცვალა ${c}`,
+      webRunning: "ინტერნეტით ძიება…",
+      web: (n) => `ინტერნეტით ძიება: ნაპოვნია ${n}`,
+      webNone: "ინტერნეტით ძიება: გამოსადეგი ვერაფერი მოიძებნა",
+      again: (n) => `ხელახალი ძიება: ნაპოვნია ${n}`,
+      price: (store) => `ფასის შემოწმება: ${store}`,
+      thinking: "ფიქრობს…",
+      picked: "არჩეულია",
+      fallback: "არჩეულია (მარტივი არჩევანი: AI-მ ძალიან დიდხანს იფიქრა)",
     },
-    byApp: " (აპლიკაციის მიერ)",
-    results: {
-      search_catalog: (d) => (d.good ? `${d.good} კარგი შედეგი` : "კარგი შედეგი არ არის"),
-      search_web: (d) => `${d.count} პროდუქტი`,
-      check_price: (d) => `${money(d.price)}, ` + (d.in_stock === false ? "არ არის მარაგში" : d.in_stock ? "მარაგშია" : "მარაგი არ არის მითითებული"),
-      failed: { search_web: "გამოსადეგი ვერაფერი მოიძებნა", check_price: "გვერდის წაკითხვა ვერ მოხერხდა", other: "ვერ შესრულდა" },
-      refused: (why) => `არ შესრულდა: ${why}`,
-    },
-    rules: {
-      catalog_first: "ჯერ კატალოგი უნდა მოიძებნოს", enough_matches: "კატალოგში საკმარისი შედეგია",
-      web_once: "ინტერნეტით ძიება უკვე ჩატარდა", unknown_url: "ეს ბმული შედეგებში არ იყო",
-      limit: "3 მოქმედების ლიმიტი", web_off: "ინტერნეტით ძიება გამორთულია", unknown_tool: "ასეთი ხელსაწყო არ არსებობს",
-      bad_args: "არასწორი პარამეტრები",
-    },
-    seconds: (s) => `${s.toFixed(1)} წმ`,
+    liveNow: "ახლახან შემოწმდა", liveFailed: "ვერ შემოწმდა", wasPrice: (p) => `იყო ${p}`,
     webSearching: "ქართულ მაღაზიებში ძიება ინტერნეტით…",
     webUnavailable: (r) => `ინტერნეტით ძიება ვერ მოხერხდა (${r}).`,
     aiUnavailable: "AI რჩევა მიუწვდომელია. ჩართეთ Ollama (ollama serve) და შეამოწმეთ, რომ qwen3:8b ჩამოტვირთულია.",
@@ -208,6 +194,8 @@ let aiTimer = null;       // interval updating "Writing… 12 s"
 let aiRefs = [];          // card ids in the order the AI numbered them ([1] = aiRefs[0])
 let aiText = "";          // the AI's answer
 let aiSteps = [];         // the agent's tool calls: {n, name, args, by, done: tool_done data or null}
+let flow = {};            // the agent's own steps so far: {catalog, liveCount, live, fallback, picked}
+let liveByUrl = {};       // offer URL -> its live check {price, in_stock, was, status} (this search)
 let aiLink = null;        // {url, store} of the pick: its store name in the answer links there
 let aiRunning = false;    // between ai_start and the answer (or an error)
 
@@ -253,7 +241,7 @@ function setLanguage(next, remember = false) {
   if (meta) renderFilterOptions();
   if (last) renderResults(last);
   if (lastWeb) renderWeb(lastWeb);
-  if (aiSteps.length) renderAiSteps();
+  renderStepLine();
   if (aiText) renderAiText();
 }
 
@@ -412,6 +400,7 @@ function renderResults(data) {
   showMessage(explain ? explain() : "");
 
   $("cards").replaceChildren(...cards.map(renderCard));
+  applyLive();  // a re-render (language switch) keeps the live marks
   renderEmpty(kind === "none" ? data.query : null, kind === "none");
   markAiPick();
 }
@@ -508,18 +497,74 @@ function renderEmpty(query, show) {
 }
 
 /** One result card: name, "GPU in PC components", part numbers, one row per store. */
+// ===== Product pictures =====
+// Line icons (24x24, stroke) shown when a product has no picture: one per category.
+const CATEGORY_ICON = {
+  pc_components: "M7 7h10v10H7zM10 10h4v4h-4zM9 3v4M15 3v4M9 17v4M15 17v4M3 9h4M3 15h4M17 9h4M17 15h4",
+  computers: "M4 5h16v10H4zM2 19h20",
+  peripherals: "M12 3c-3.3 0-6 2.7-6 6v6c0 3.3 2.7 6 6 6s6-2.7 6-6V9c0-3.3-2.7-6-6-6zM12 3v6",
+  networking: "M2 9a15 15 0 0 1 20 0M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0M12 20h.01",
+  cables_and_adapters: "M9 2v5M15 2v5M6 7h12v4a6 6 0 0 1-12 0zM12 17v5",
+  dev_boards: "M3 5h18v14H3zM7 9h.01M11 9h.01M7 13h4M15 9h3v6h-3z",
+  electronic_components: "M2 12h4l2-4 3 8 3-8 3 8 2-4h3",
+  power: "M13 2 4 14h7l-1 8 9-12h-7z",
+  tools: "M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.5 2.5-2.4-.6-.6-2.4z",
+  phones_and_accessories: "M7 2h10v20H7zM11 18h2",
+  printers_and_ink: "M6 9V2h12v7M6 18H4v-7h16v7h-2M6 14h12v8H6z",
+  gaming: "M6 8h12a4 4 0 0 1 4 4v1a3 3 0 0 1-5.4 1.8L15 13H9l-1.6 1.8A3 3 0 0 1 2 13v-1a4 4 0 0 1 4-4zM7 10v4M5 12h4M15.5 11h.01M18 12.5h.01",
+  audio_and_video: "M3 14v-2a9 9 0 0 1 18 0v2M3 14h4v6H3zM17 14h4v6h-4z",
+  cameras_and_security: "M2 8h4l2-3h8l2 3h4v12H2zM12 17a4 4 0 1 0 0-8 4 4 0 0 0 0 8z",
+  other: "M21 8 12 3 3 8v8l9 5 9-5zM3 8l9 5 9-5M12 13v8",
+};
+
+/** The card's picture: its thumbnail on a light square tile (lazy, with width and height
+    set so nothing jumps while it loads; 320 px on sharp screens), or the category's
+    icon when there is no picture. */
+function renderThumb(card) {
+  const tile = el("div", "thumb");
+  if (card.thumb) {
+    const img = el("img");
+    img.src = card.thumb.small;
+    img.srcset = `${card.thumb.small} 1x, ${card.thumb.large} 2x`;
+    img.width = 160; img.height = 160;  // the box CSS scales; the ratio reserves the space
+    img.loading = "lazy"; img.decoding = "async";
+    img.alt = card.name;
+    // A thumbnail that fails to load (deleted file): show the icon instead of a broken image.
+    img.addEventListener("error", () => tile.replaceChildren(categoryIcon(card.category)), { once: true });
+    tile.append(img);
+  } else {
+    tile.classList.add("no-image");
+    tile.append(categoryIcon(card.category));
+  }
+  return tile;
+}
+
+/** The category's line icon as an inline SVG (decorative: the name says what it is). */
+function categoryIcon(category) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24"); svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS(ns, "path");
+  path.setAttribute("d", CATEGORY_ICON[category] || CATEGORY_ICON.other);
+  svg.append(path);
+  return svg;
+}
+
 function renderCard(card) {
   const node = el("article", "card");
   node.id = card.id;
   node.tabIndex = -1;  // focusable, so an AI citation can move focus to it
+  node.append(renderThumb(card));
+  const body = el("div", "card-body");  // everything except the picture
+  node.append(body);
   const head = el("div", "card-head");
   head.append(el("h3", "card-name", card.name));
-  node.append(head);
+  body.append(head);
 
   const metaLine = el("div", "card-meta");
   metaLine.append(el("span", "muted", t("categoryLine")(subcategoryName(card.subcategory), categoryName(card.category))));
   if (card.part_numbers.length) metaLine.append(el("span", "part", card.part_numbers.join(", ")));
-  node.append(metaLine);
+  body.append(metaLine);
 
   // The "cheapest" badge only compares different stores (one store's own offers aren't
   // a price comparison).
@@ -528,6 +573,7 @@ function renderCard(card) {
   for (const o of card.offers) {
     const out = o.in_stock === false;
     const row = el("li", "offer" + (out ? " out" : ""));
+    row.dataset.url = o.url;  // the live check finds the row by its URL
     const link = el("a", "store", o.store);  // the store name itself is the link
     link.href = o.url; link.target = "_blank"; link.rel = "noopener noreferrer";
     row.append(link);
@@ -550,7 +596,7 @@ function renderCard(card) {
     row.append(price);
     offers.append(row);
   }
-  node.append(offers);
+  body.append(offers);
   return node;
 }
 
@@ -571,12 +617,20 @@ function openStream(params) {
   on("web_start", () => { $("web-section").hidden = false; $("web-status").textContent = t("webSearching"); });
   on("web", (data) => { lastWeb = data; renderWeb(data); });
   on("ai_start", (data) => startAi(data.refs));
-  on("tool_start", (data) => { aiSteps.push({ ...data, done: null }); renderAiSteps(); });
+  on("agent_catalog", (data) => { flow.catalog = data; renderStepLine(); });
+  on("live", (data) => {
+    flow.live = data;
+    for (const r of data.results) liveByUrl[r.url] = r;
+    renderStepLine();
+    applyLive();
+  });
+  on("fallback", () => { flow.fallback = true; renderStepLine(); });
+  on("tool_start", (data) => { aiSteps.push({ ...data, done: null }); renderStepLine(); });
   on("tool_done", (data) => {
     const step = aiSteps.find((s) => s.n === data.n);
-    if (step) { step.done = data; renderAiSteps(); }
+    if (step) { step.done = data; renderStepLine(); }
   });
-  on("ai_done", (data) => { if (meta && data.ai_seconds) meta.ai_seconds = data.ai_seconds; aiRefs = data.refs || aiRefs; aiLink = data.link || null; aiText = data.text; finishAi(); });
+  on("ai_done", (data) => { flow.picked = true; renderStepLine(); if (meta && data.ai_seconds) meta.ai_seconds = data.ai_seconds; aiRefs = data.refs || aiRefs; aiLink = data.link || null; aiText = data.text; finishAi(); });
   on("ai_error", () => { aiText = ""; finishAi(t("aiUnavailable")); });
   on("done", () => { stream.close(); stream = null; });
   // A broken connection: stop retrying (EventSource would reconnect and re-run the model).
@@ -605,7 +659,8 @@ function resetWeb() {
 /** Show the AI panel in its "writing" state, with a running timer. */
 function startAi(refs) {
   aiRefs = refs; aiText = ""; aiSteps = []; aiLink = null; aiRunning = true;
-  renderAiSteps();
+  flow = { started: true }; liveByUrl = {};
+  renderStepLine();
   const panel = $("ai-panel");
   panel.hidden = false;
   panel.classList.add("writing");
@@ -629,27 +684,51 @@ function finishAi(error = null) {
 
 function resetAi() {
   clearInterval(aiTimer); aiTimer = null; aiRefs = []; aiText = ""; aiSteps = []; aiLink = null; aiRunning = false;
+  flow = {}; liveByUrl = {}; renderStepLine();
   $("ai-panel").hidden = true; $("ai-panel").classList.remove("writing"); $("ai-text").replaceChildren();
-  $("ai-steps").replaceChildren();
   document.querySelectorAll(".card.picked").forEach((c) => c.classList.remove("picked"));
   document.querySelectorAll(".badge").forEach((b) => b.remove());
 }
 
-/** The agent's tool calls, one line each: "Searched the catalog for “RTX 5060”: 5 good
-    matches (0.4 s)". A call still running ends in "…". */
-function renderAiSteps() {
-  $("ai-steps").replaceChildren(...aiSteps.map((step) => {
-    const label = t("steps")[step.name] ? t("steps")[step.name](step.args) : step.name;
-    const line = el("li", step.done ? "" : "running", label + (step.by === "code" ? t("byApp") : ""));
-    if (!step.done) { line.append("…"); return line; }
-    const d = step.done, results = t("results");
-    let outcome;
-    if (d.status === "refused") outcome = results.refused(t("rules")[d.detail.rule] || d.detail.rule);
-    else if (d.status === "failed") outcome = results.failed[step.name] || results.failed.other;
-    else outcome = results[step.name](d.detail);
-    line.append(": ", outcome, " ", el("span", "muted", `(${t("seconds")(d.seconds)})`));
-    return line;
-  }));
+/** The agent's steps as one line under the search box, filled in as each one ends:
+    "Searched catalog: 14 found → Checked 5 prices live: 1 changed → Searched web: 3
+    found → Picked". A step still running ends in "…". */
+function renderStepLine() {
+  const line = $("agent-steps");
+  if (!flow.started) { line.hidden = true; line.textContent = ""; return; }
+  const f = t("flow"), parts = [];
+  if (flow.catalog) parts.push(f.catalog(flow.catalog.total));
+  if (flow.live) parts.push(f.live(flow.live.results.length, flow.live.changed));
+  else if (flow.catalog) parts.push(f.liveRunning(Math.min(5, flow.catalog.total)));
+  for (const step of aiSteps) {  // the model's tool calls (and code's guardrail search)
+    const d = step.done;
+    if (step.name === "search_web") parts.push(!d ? f.webRunning : d.status === "ok" ? f.web(d.detail.count) : f.webNone);
+    else if (step.name === "search_catalog" && d && d.status === "ok") parts.push(f.again(d.detail.shown));
+    else if (step.name === "check_price" && d && d.status !== "refused") parts.push(f.price(d.detail.store || hostOf(step.args.url)));
+  }
+  if (flow.picked) parts.push(flow.fallback ? f.fallback : f.picked);
+  else if (flow.live) parts.push(f.thinking);
+  line.textContent = parts.join(" → ");
+  line.hidden = !parts.length;
+}
+
+/** Mark the offers code checked live: "checked live just now" with the new price (and
+    "was X ₾" when it changed), or "couldn't check live" (the catalog price stays). */
+function applyLive() {
+  document.querySelectorAll(".offer[data-url]").forEach((row) => {
+    const live = liveByUrl[row.dataset.url];
+    if (!live || row.querySelector(".tag.live")) return;
+    const tags = row.querySelector(".tags");
+    if (live.status !== "ok") { tags.append(el("span", "tag live failed", t("liveFailed"))); return; }
+    tags.append(el("span", "tag live", t("liveNow")));
+    const price = row.querySelector(".price");
+    if (live.was !== null && live.was !== undefined) {
+      // A changed price: the new one, with the catalog's crossed out.
+      price.replaceChildren(el("span", "was", t("wasPrice")(money(live.was))), money(live.price));
+      price.classList.add("changed");
+    }
+    if (live.in_stock === false) { row.classList.add("out"); tags.append(el("span", "tag out", t("outOfStock"))); }
+  });
 }
 
 /** "pcshop.ge" from "https://www.pcshop.ge/shop/x" or the short form "pcshop.ge/shop/x". */

@@ -12,11 +12,13 @@ import time
 from pathlib import Path
 
 import pytest
+import requests
 import uvicorn
-from test_agent import ScriptedChat, say
+from test_agent import ScriptedChat, page, say
 from test_keyword import product
 
 from higgs_agent.catalog import db
+from higgs_agent.scrapers.http import Page
 from higgs_agent.web.app import create_app
 from higgs_agent.web.timings import PickTimes
 
@@ -56,12 +58,23 @@ def site():
         for m in (1, 2, 3)
     ]  # fmt: skip
     db.upsert(conn, items)
+    # Store pages for the live check: the first GPU's price changed (1500 -> 1450); the
+    # others don't answer ("couldn't check live"). No network.
+    first = items[0].url
+
+    def fetch_page(url):
+        """The canned page of the first GPU; every other page fails."""
+        if url != first:
+            raise requests.ConnectionError("connection refused")
+        return Page(url=url, text=page("MSI GeForce RTX 5000 Ventus", 1450))
+
     app = create_app(
         connect=lambda: conn,
         web_search=lambda query, conn=None: [],
-        make_llm=lambda: ScriptedChat(say('{"product": 0, "reason": "none_fits"}')),
+        make_llm=lambda: ScriptedChat(say('{"product": 1, "reason": "best_match"}')),
         vectors=None,
         pick_times=PickTimes(path=None),
+        fetch_page=fetch_page,
     )
     port = free_port()
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
@@ -201,3 +214,18 @@ def test_phone_pages_are_compact_with_big_targets(site, browser):
     for link in browser.find_elements(By.CSS_SELECTOR, "#pager-compact a"):
         assert link.size["height"] >= 44 and link.size["width"] >= 44
     browser.set_window_size(1280, 1000)
+
+
+# ===== Part 6: the agent's steps and live prices =====
+def test_steps_line_and_live_prices(site, browser):
+    """Under the search box, one line fills in as the steps end; the offers code checked
+    live say so, a changed price shows the old one crossed out, a failed check says so."""
+    browser.set_window_size(1280, 1000)
+    browser.get(f"{site}/?q=RTX&sort=price")
+    line = browser.find_element(By.ID, "agent-steps")
+    wait_for(browser, lambda b: line.text.endswith("Picked"))
+    assert line.text.startswith("Searched catalog: 60 found → Checked 5 prices live: 1 changed → ")
+    changed = browser.find_element(By.CSS_SELECTOR, ".price.changed")
+    assert "was 1,500 ₾" in changed.text and "1,450 ₾" in changed.text
+    tags = [t.text for t in browser.find_elements(By.CSS_SELECTOR, ".tag.live")]
+    assert tags.count("checked live just now") == 1 and tags.count("couldn't check live") == 4
