@@ -315,7 +315,30 @@ _RULES: list[tuple[str, str, str | None]] = [
     (
         (
             r"desktop pc|desktop computer|gaming pc|all-in-one|სისტემური ბლოკ|\bimac\b|"
-            r"სათამაშო კომპიუტერ|პერსონალური კომპიუტერ|დესკტოპ"
+            r"სათამაშო კომპიუტერ|პერსონალური კომპიუტერ|დესკტოპ|"
+            # All-in-one PCs written with spaces ("HP 205 G4 22 All in One PC"; not an
+            # "All in one" microphone), "AIO PC" (not an AIO liquid CPU cooler), and the
+            # Georgian names: მონობლოკი (monoblock), AIO / office / gaming computer.
+            r"\ball in one (?:pc|computer)|\baio (?:pc|computer)|მონობლოკ|"
+            r"aio კომპიუტერ|საოფისე კომპიუტერ|გეიმინგ კომპიუტერ|"
+            # A store's section of complete computers ("Computers > PCShop Desktops"):
+            # only the plural, so a "desktop microphone" stays a microphone.
+            r"\bdesktops\b"
+        ),
+        "computers",
+        "desktop",
+    ),
+    # --- A complete computer described by its parts: a processor AND memory AND a disk
+    # size ("Vector 3 Intel Core i3-14100 H610M RAM 8GB SSD 256GB", "AMD Ryzen 5 2400G |
+    # 8GB DDR4 | HDD 500GB"). Before the CPU and GPU rules, so the chip name in such a
+    # title ("RTX 5050", "Athlon 3050U") can't file the computer as a part. A processor
+    # or motherboard listing doesn't state a disk size ---
+    (
+        (
+            r"^(?!.*\bfor (?:amd|intel|ryzen|core)\b)"  # "SSD for Ryzen builds": a part
+            r"(?=.*(?:core\s?(?:i\d|ultra)|ryzen|athlon|celeron|pentium|xeon))"
+            r"(?=.*(?:\bram\b|\bddr\d))"
+            r"(?=.*(?:(?:ssd|hdd|nvme)\s*\d+\s?(?:gb|tb)|\d+\s?(?:gb|tb)\s*(?:ssd|hdd|nvme)))"
         ),
         "computers",
         "desktop",
@@ -571,8 +594,17 @@ _CATCH_ALL = re.compile(r"^\s*(?:other|misc|miscellaneous|სხვა)\b", re.I
 
 
 def _same_text(a: str, b: str) -> bool:
-    """True if two texts differ only in case and punctuation ('14-16″' vs '14-16"')."""
-    return re.sub(r"\W+", "", a.lower()) == re.sub(r"\W+", "", b.lower())
+    """True if two texts differ only in case and punctuation ('14-16″' vs '14-16"').
+
+    "×" counts as "x": gamers.ge's breadcrumb repeats the name with "2×16" where the
+    name says "2x16"; unmatched, that level filed its gaming PCs as GPUs ("RTX 5070").
+    """
+
+    def key(text: str) -> str:
+        """Lowercase, × as x, without anything that isn't a letter or digit."""
+        return re.sub(r"\W+", "", text.lower().replace("×", "x"))
+
+    return key(a) == key(b)
 
 
 def check_category_target(target: str) -> str:

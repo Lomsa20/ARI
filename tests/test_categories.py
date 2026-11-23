@@ -208,3 +208,62 @@ def test_url_scope_uses_word_boundaries():
     assert url_out_of_scope("https://ee.ge/sitemap/products/furniture-c26.xml")
     assert not url_out_of_scope("https://x.ge/en/transport-case-p1")
     assert not url_out_of_scope("https://x.ge/en/environment-sensor-p2")
+
+
+# ===== Complete computers are never parts (brief 1.2 and 5.7, 2026-11-23) =====
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        # The bug: an all-in-one written with spaces fell through to the CPU rule ("Athlon").
+        (
+            "HP 205 G4 22 All in One PC | AMD Athlon Silver 3050U | 4GB RAM | 120GB SSD",
+            ("computers", "desktop"),
+        ),
+        ("Lenovo AIO PC 24 Core i5", ("computers", "desktop")),
+        ("Lenovo მონობლოკი 24", ("computers", "desktop")),
+        # Described by its parts: the GPU in the title must not make it a GPU.
+        (
+            "Gladius 5 Ryzen 5 5500 RTX 5050 8GB MSI A520M RAM 16GB SSD 480GB",
+            ("computers", "desktop"),
+        ),
+        (
+            "AMD Ryzen 5 2400G | Gigabyte GA-A320M-H | 8GB DDR4 | HDD 500GB",
+            ("computers", "desktop"),
+        ),
+        # Still parts or other things:
+        ("ASUS ProArt LC 360 — 360 mm AIO Liquid CPU Cooler", ("pc_components", "cooling")),
+        ("BOYA BY-V3 Microphone All in one", ("audio_and_video", "microphone")),
+        ("Fifine desktop microphone", ("audio_and_video", "microphone")),
+        ("AMD Ryzen 5 5600 Processor", ("pc_components", "cpu")),
+        ("MSI GeForce RTX 5060 Ventus 2X 8GB", ("pc_components", "gpu")),
+    ],
+)
+def test_complete_computers_are_not_parts(name, expected):
+    """Title signals of a whole computer (all in one, AIO PC, მონობლოკი, or a processor
+    + memory + disk size) win over the chip names that would file it as a CPU or GPU;
+    AIO coolers and desktop microphones keep their own categories."""
+    assert map_category([], name=name) == expected
+
+
+@pytest.mark.parametrize(
+    ("breadcrumbs", "name"),
+    [
+        (["Computers", "PCShop Desktops"], "Saber 5 Ryzen 5 5500 RTX 5050 8GB"),
+        (["კომპიუტერები", "AIO კომპიუტერი"], "HP 205 G4 22"),
+        (["კომპიუტერები", "საოფისე კომპიუტერი"], "Celeron G3930 | 8GB DDR4 | 400W"),
+        # gamers.ge repeats the name as the last level, with "×" where the name has "x":
+        # that level must be skipped, or "RTX 5070" in it files the PC as a GPU.
+        (
+            [
+                "კომპიუტერები",
+                "სათამაშო კომპიუტერი",
+                "AMD Ryzen 9 9950X | RTX 5070 12GB | 2×16 DDR5",
+            ],
+            "AMD Ryzen 9 9950X | RTX 5070 12GB | 2x16 DDR5",
+        ),
+    ],
+)
+def test_store_sections_of_complete_computers(breadcrumbs, name):
+    """pcshop.ge's "PCShop Desktops" and gamers.ge's AIO / office / gaming computer
+    sections file their products as computers, whatever chip the name mentions."""
+    assert map_category(breadcrumbs, name=name) == ("computers", "desktop")

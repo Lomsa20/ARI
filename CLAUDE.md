@@ -60,7 +60,8 @@ Pipeline order everywhere: **scrape -> catalog -> search -> agent**.
    - Part numbers: shown form plus normalized form (uppercase, spaces and hyphens removed). Sizes (`64GB`, `2x16GB`) and standards (`DDR5`, `CL36`, `AX3000`) are excluded.
    - Brand and MPN come from JSON-LD, else from spec rows (Brand / Part Number / მწარმოებელი).
    - URLs lose tracking parameters.
-   - Category (`map_category`): an off-topic breadcrumb (furniture, "Electrical > Lighting", ...) makes it `out_of_scope`; else keyword rules on the store breadcrumb (deepest level first), then the name, then the store's `url_categories` codes, then the URL words. No match: an earlier LLM answer from `llm_cache` (also with `--no-llm`), else the LLM in batches of 40 (cached), else `other`.
+   - Category (`map_category`): complete computers (all in one PC, AIO PC, მონობლოკი, store sections of desktops, or processor + memory + disk size in the title) are matched before CPU/GPU chip names; a breadcrumb level equal to the name is skipped (× counts as x).
+   - Category details: an off-topic breadcrumb (furniture, "Electrical > Lighting", ...) makes it `out_of_scope`; else keyword rules on the store breadcrumb (deepest level first), then the name, then the store's `url_categories` codes, then the URL words. No match: an earlier LLM answer from `llm_cache` (also with `--no-llm`), else the LLM in batches of 40 (cached), else `other`.
    - Scope: specialist stores keep everything (off-topic marked `out_of_scope`); `mixed: true` stores drop `other` and `out_of_scope`.
 7. **store**: `db.upsert()` by canonical URL, keeping the FTS5 index in sync.
 
@@ -202,6 +203,8 @@ Out-of-stock products are hidden by default, unknown prices are hidden when a pr
 - `POST /api/suggest-store`: queues a domain in `store_candidates`.
 - The AI may cite only "[n]" from its list; the page drops other citations and renders all text with `textContent`.
 - Fonts (Noto Sans and Noto Sans Georgian, OFL) are bundled in `static/fonts/`.
+- A typed search or an example chip starts fresh: the category resets to All (brief 1.1); tested in a real browser (`tests/test_page.py`, headless Firefox, skipped without it).
+- While the AI works the page says "usually about N s": the median of the last 20 answers (`web/timings.py`, `data/ai_pick_times.json`, start 35 s), sent in `/api/meta` (`ai_seconds`) and with each `ai_done`.
 - `serve()` warms up Chroma and the vocabulary before listening, and loads the AI model in the background (`warm_up_model`).
 - **AI pick speed** (measured 2026-11-23 on the laptop CPU, qwen3:8b):
   - Prompt processing runs at ~35-40 tokens/s and output at ~5-7 tokens/s, so prompt size and answer length decide the wait.

@@ -96,6 +96,13 @@ AI_MAX_TOKENS = 260
 # Reloading qwen3:8b after an idle pause costs ~4 s; 30 minutes covers a testing session.
 LOCAL_LLM_KEEP_ALIVE = "30m"
 
+# The "usually about N s" hint on the web page (web/timings.py): the median of the last
+# AI_TIMES_KEPT AI answers, kept in AI_TIMES_FILE. Until there are any: AI_TIME_START_S,
+# the agent's median on the 12 eval queries (35.4 s, laptop CPU, 2026-11-23).
+AI_TIMES_FILE = DATA_DIR / "ai_pick_times.json"
+AI_TIMES_KEPT = 20
+AI_TIME_START_S = 35.0
+
 
 def user_agent() -> str:
     """Return the User-Agent header sent to every store.

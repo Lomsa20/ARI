@@ -48,7 +48,7 @@ const TEXT = {
     checked: (when) => `Price checked ${when}`,
     checkedNow: "Price checked just now on the store's page",
     categoryLine: (sub, cat) => (sub ? `${sub} in ${cat}` : cat),
-    writing: (s) => `Working… ${s} s (usually 20 to 45 s on this computer)`,
+    writing: (s, usual) => `Working… ${s} s (usually about ${usual} s on this computer)`,
     // The agent's tool calls, one line each: what it did, then what came of it.
     steps: {
       search_catalog: (a) => `Searched the catalog for “${a.query}”` +
@@ -110,7 +110,7 @@ const TEXT = {
     checked: (when) => `ფასი შემოწმდა: ${when}`,
     checkedNow: "ფასი ახლახან შემოწმდა მაღაზიის გვერდზე",
     categoryLine: (sub, cat) => (sub ? `${cat}: ${sub}` : cat),
-    writing: (s) => `მუშაობს… ${s} წმ (ამ კომპიუტერზე ჩვეულებრივ 20-45 წმ)`,
+    writing: (s, usual) => `მუშაობს… ${s} წმ (ამ კომპიუტერზე ჩვეულებრივ დაახლოებით ${usual} წმ)`,
     steps: {
       search_catalog: (a) => `კატალოგში ძიება: „${a.query}“` +
         (a.max_price ? `, მაქსიმუმ ${money(a.max_price)}` : "") + (a.category ? `, კატეგორია: ${categoryName(a.category)}` : ""),
@@ -342,6 +342,15 @@ async function search() {
   openStream(params);
 }
 
+/** A new search from the search box or an example chip: start fresh. The category goes
+    back to "All" (a category chosen while browsing hid every HDMI cable from a later
+    "HDMI კაბელი" search); sort, language and the other filters stay. A category picked
+    after this filters the new search as usual. */
+function freshSearch() {
+  document.querySelectorAll('input[name="category"]').forEach((r) => { r.checked = r.value === ""; });
+  search();
+}
+
 /** One line under the results bar; error=true makes it red. */
 function showMessage(text, error = false) {
   $("message").textContent = text;
@@ -471,7 +480,7 @@ function openStream(params) {
     const step = aiSteps.find((s) => s.n === data.n);
     if (step) { step.done = data; renderAiSteps(); }
   });
-  on("ai_done", (data) => { aiRefs = data.refs || aiRefs; aiLink = data.link || null; aiText = data.text; finishAi(); });
+  on("ai_done", (data) => { if (meta && data.ai_seconds) meta.ai_seconds = data.ai_seconds; aiRefs = data.refs || aiRefs; aiLink = data.link || null; aiText = data.text; finishAi(); });
   on("ai_error", () => { aiText = ""; finishAi(t("aiUnavailable")); });
   on("done", () => { stream.close(); stream = null; });
   // A broken connection: stop retrying (EventSource would reconnect and re-run the model).
@@ -505,7 +514,9 @@ function startAi(refs) {
   panel.hidden = false;
   panel.classList.add("writing");
   const started = Date.now();
-  const tick = () => { $("ai-status").textContent = t("writing")(Math.round((Date.now() - started) / 1000)); };
+  // "usually about N s": the median of the last answers, from the server (web/timings.py).
+  const usual = (meta && meta.ai_seconds) || 35;
+  const tick = () => { $("ai-status").textContent = t("writing")(Math.round((Date.now() - started) / 1000), usual); };
   tick();
   aiTimer = setInterval(tick, 1000);
   renderAiText();
@@ -660,13 +671,13 @@ async function init() {
     $("chips").replaceChildren(...meta.examples.map((example) => {
       const chip = el("button", "chip", example);
       chip.type = "button";
-      chip.addEventListener("click", () => { $("q").value = example; search(); });
+      chip.addEventListener("click", () => { $("q").value = example; freshSearch(); });
       return chip;
     }));
   }
 
   // Events.
-  $("search-form").addEventListener("submit", (e) => { e.preventDefault(); search(); });
+  $("search-form").addEventListener("submit", (e) => { e.preventDefault(); freshSearch(); });
   $("filters").addEventListener("change", () => search());
   // Enter in a price field submits the filter form: search instead of reloading the page.
   $("filters").addEventListener("submit", (e) => { e.preventDefault(); search(); });

@@ -33,7 +33,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "ruff>=0.5"]
+dev = ["pytest>=8", "ruff>=0.5", "selenium>=4.20"]  # selenium: browser tests (tests/test_page.py)
 
 [project.scripts]
 higgs = "higgs_agent.cli:app"

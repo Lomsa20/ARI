@@ -30,6 +30,7 @@ import json
 import logging
 import re
 import sqlite3
+import time
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Any, Literal
@@ -59,6 +60,7 @@ from higgs_agent.scrapers.http import Page, PoliteClient
 from higgs_agent.search.hybrid import HybridResult, VectorSearch, hybrid_search
 from higgs_agent.search.keyword import Filters, filter_sql
 from higgs_agent.search.web import WebSearchUnavailable, search_web
+from higgs_agent.web.timings import PickTimes
 
 log = logging.getLogger(__name__)
 
@@ -180,10 +182,13 @@ def create_app(
     vectors: VectorSearch | None | Literal["auto"] = "auto",
     web_enabled: bool = WEB_SEARCH_ENABLED,
     fetch_page: Callable[[str], Page] | None = None,
+    pick_times: PickTimes | None = None,
 ) -> FastAPI:
     """Build the FastAPI app. The arguments let tests swap in an in-memory catalog, a fake
     web search, a fake LLM, no vector index and a fake page fetch (the agent's
-    check_price), so no test touches the network."""
+    check_price), so no test touches the network. pick_times: where the AI answer
+    times are kept (default data/ai_pick_times.json)."""
+    times = pick_times or PickTimes()
     app = FastAPI(title="Parts finder", docs_url=None, redoc_url=None)
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
@@ -255,7 +260,13 @@ def create_app(
                 (OUT_OF_SCOPE_CATEGORY,),
             )
         ]
-        return {"categories": categories, "stores": stores, "examples": EXAMPLES}
+        # ai_seconds: the "usually about N s" hint while the AI works (web/timings.py).
+        return {
+            "categories": categories,
+            "stores": stores,
+            "examples": EXAMPLES,
+            "ai_seconds": round(times.median()),
+        }
 
     # ----- Catalog results -----
     @app.get("/api/search")
@@ -332,6 +343,7 @@ def create_app(
         # The agent (agent/graph.py): each tool call is shown as it starts and ends; its
         # web results become the "From the web" cards; the answer cites products as [n].
         yield _event("ai_start", {"refs": []})
+        started = time.monotonic()  # timed for the "usually about N s" hint
         web_searched = False
         try:
             async for step in run_agent(q, llm=make_llm(), toolbox=toolbox_for(filters)):
@@ -339,6 +351,9 @@ def create_app(
                     return  # a new search replaced this one: closing the stream stops the agent
                 web_searched = web_searched or step.get("name") == "search_web"
                 for name, data in agent_events(step):
+                    if name == "ai_done":  # a full answer: its time counts for the hint
+                        times.add(time.monotonic() - started)
+                        data["ai_seconds"] = round(times.median())
                     yield _event(name, data)
         except Exception as e:  # noqa: BLE001 - Ollama down / model missing: say so
             log.info("agent failed: %s", e)

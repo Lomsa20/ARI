@@ -13,6 +13,7 @@ from higgs_agent.catalog import db
 from higgs_agent.scrapers.http import Page
 from higgs_agent.search.web import WebSearchUnavailable
 from higgs_agent.web.app import create_app, normalize_domain
+from higgs_agent.web.timings import PickTimes
 
 
 class FailingChat:
@@ -73,6 +74,7 @@ def client(shop, llm=None, web=None, pages=None):
         make_llm=lambda: llm or ScriptedChat(say('{"product": 0, "reason": "none_fits"}')),
         vectors=None,
         fetch_page=fetch_page,
+        pick_times=PickTimes(path=None),  # in memory: tests never write data/
     )
     return TestClient(app)
 
@@ -286,3 +288,27 @@ def test_most_stores_sort_and_clean_titles(catalog):
     data = client(catalog).get("/api/search", params={"category": "power", "sort": "stores"}).json()
     assert data["cards"][0]["stores"] == 3 and len(data["cards"][0]["offers"]) == 3
     assert data["cards"][1]["name"] == "Generic charger"
+
+
+# ===== "Usually about N s" (brief 1.3) =====
+def test_pick_times_median_of_the_last_answers(tmp_path):
+    """Before any answer: the measured start value. Then the median of the last `kept`
+    answers, kept in a file so a restart doesn't lose them; a broken file starts over."""
+    path = tmp_path / "times.json"
+    times = PickTimes(path, kept=3, start=35.0)
+    assert times.median() == 35.0
+    for seconds in (10, 50, 20, 30):
+        times.add(seconds)
+    assert times.times == [50, 20, 30] and times.median() == 30
+    assert PickTimes(path, kept=3).median() == 30  # read back after a "restart"
+    path.write_text("not json")
+    assert PickTimes(path, start=35.0).median() == 35.0
+
+
+def test_meta_and_answers_carry_the_usual_ai_time(shop):
+    """/api/meta gives the hint the page shows while the AI works; each finished answer
+    is timed and sends the new median, so the hint follows real timings."""
+    c = client(shop)
+    assert c.get("/api/meta").json()["ai_seconds"] == 35
+    stream = dict(events(c.get("/api/stream", params={"q": "RTX 5060"}).text))
+    assert stream["ai_done"]["ai_seconds"] == 0  # one near-instant (scripted) answer
