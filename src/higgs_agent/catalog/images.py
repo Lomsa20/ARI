@@ -62,6 +62,9 @@ CREATE TABLE IF NOT EXISTS images (
     fetched_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_images_sha1 ON images(sha1);
+-- Products are joined to their images by URL: without this index the placeholder check
+-- compared every product with every image (44 minutes on the first backfill, 2026-11-24).
+CREATE INDEX IF NOT EXISTS idx_products_image_url ON products(image_url);
 """
 
 
@@ -231,6 +234,7 @@ def mark_placeholder_files(conn: sqlite3.Connection) -> int:
     """Images whose file (SHA-1) appears on more than PLACEHOLDER_LIMIT products under
     different URLs: a store's "no photo" picture. Marked "placeholder" (no image shown).
     Returns how many image URLs were marked. Side effect: writes and commits."""
+    ensure_schema(conn)  # the products.image_url index makes this join fast
     rows = conn.execute(
         """SELECT i.sha1 FROM images i JOIN products p ON p.image_url = i.url
            WHERE i.status = 'ok' AND i.sha1 IS NOT NULL
