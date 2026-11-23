@@ -36,6 +36,7 @@ app (web/app.py) and `higgs eval`.
 from __future__ import annotations
 
 import logging
+import re
 import sqlite3
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
@@ -47,6 +48,7 @@ from higgs_agent.catalog.db import row_to_product
 from higgs_agent.catalog.models import Product
 from higgs_agent.config import RRF_K, SEMANTIC_TIMEOUT_S
 from higgs_agent.search.keyword import (
+    Concept,
     Filters,
     ParsedRequest,
     any_matches,
@@ -246,6 +248,61 @@ def vocabulary_for(conn: sqlite3.Connection) -> Vocabulary:
 
 
 # ===== The search =====
+# ===== The kind of product asked for (its scope) =====
+# Words that name a whole computer: "PC with RTX 3060" wants PCs, not graphics cards. Not
+# when an accessory noun follows ("computer mouse", "pc case", "desktop microphone"), and
+# not the Georgian genitive "კომპიუტერის" ("a computer's ..."). Checked on the required
+# words only, so "SSD for a laptop" (laptop is a context word) still wants an SSD.
+_ACCESSORY = (
+    r"(?!\s+(?:mouse|mice|case|cases|speakers?|cables?|chairs?|desks?|parts?|components?|"
+    r"monitors?|keyboards?|fans?|power|bags?|glasses|stands?|microphones?|switch(?:es)?|psu))"
+)
+_CONTAINERS = [
+    (re.compile(r"\bmini ?pcs?\b|მინი ?კომპიუტერ", re.IGNORECASE), "computers/mini_pc"),
+    (re.compile(r"\b(?:laptops?|notebooks?)\b" + _ACCESSORY + r"|ლეპტოპი?\b|ნოუთბუქი?\b", re.IGNORECASE), "computers/laptop"),
+    (
+        re.compile(
+            r"\b(?:gaming\s+)?(?:pcs?|desktops?|computers?|all.in.one)\b" + _ACCESSORY
+            + r"|კომპიუტერი?\b|კომპიუტერს\b|სისტემური ბლოკ|დესკტოპ|მონობლოკ",
+            re.IGNORECASE,
+        ),
+        "computers/desktop",
+    ),
+]  # fmt: skip
+
+
+def request_scope(required: list[str], concepts: list[Concept]) -> tuple[list[str], set[str]]:
+    """The kind of product a request asks for: (category targets, words to stop requiring).
+
+    1. A computer ("PC with RTX 3060 under 2000", "RTX 4060 laptop"): that computer
+       category; the container words and the part-type words ("gpu", "ვიდეო ბარათი") are
+       no longer required, because a PC's title names its chips, not "GPU".
+    2. A product type with a synonym category ("ვიდეო ბარათი", "HDMI cable"): that
+       category, so a phone whose specs mention "video" and "card" isn't a match.
+    3. Only a chip code ("RTX 5060", "Ryzen 5 5600"): the part itself, not the laptops and
+       PCs that contain it.
+    Else ([], set()): no scope.
+    """
+    from higgs_agent.catalog.performance import cpu_chip, gpu_chip  # here: catalog imports search
+
+    text = " ".join(required)
+    for pattern, target in _CONTAINERS:
+        if match := pattern.search(text):
+            drop = set(re.findall(r"\w+", match.group().lower()))
+            for concept in concepts:  # part words describe what's inside the computer
+                if concept.category and concept.category.startswith("pc_components/"):
+                    drop |= set(re.findall(r"\w+", concept.label.lower()))
+            return [target], drop
+    kinds = sorted({c.category for c in concepts if c.category})
+    if kinds:
+        return kinds, set()
+    if gpu_chip(text):
+        return ["pc_components/gpu"], set()
+    if cpu_chip(text):
+        return ["pc_components/cpu"], set()
+    return [], set()
+
+
 def hybrid_search(
     conn: sqlite3.Connection,
     request: str,
@@ -254,6 +311,7 @@ def hybrid_search(
     limit: int = 20,
     vectors: VectorSearch | None | Literal["auto"] = "auto",
     vocabulary: Vocabulary | None = None,
+    _scope: tuple[list[str], set[str]] | None = None,
 ) -> HybridResult:
     """Search the catalog for a request (steps in the module docstring).
 
@@ -265,6 +323,7 @@ def hybrid_search(
         limit: at most this many hits.
         vectors: the vector index; "auto" opens data/chroma if it exists; None = skip.
         vocabulary: typo vocabulary (default: built from the catalog, cached).
+        _scope: internal: the (targets, dropped words) of the scoped first try (below).
     Side effects: one embedding call to Ollama when the vector index is used.
     """
     parsed = parse_request(request)
@@ -283,8 +342,32 @@ def hybrid_search(
     # ----- Step 3: concepts -----
     # Context words ("for a laptop") rank but aren't required, unless nothing else is left.
     context = [corrections.get(w, w) for w in parsed.context]
-    required = [w for w in keywords if w not in context] or keywords
+    if _scope is None:
+        required = [w for w in keywords if w not in context] or keywords
+    else:
+        # The scoped try: the scope's own words aren't required ("pc", "gpu"); with only
+        # context words left, the scope alone decides (they rank, as always).
+        keywords = [w for w in keywords if w not in _scope[1]]
+        required = [w for w in keywords if w not in context]
     concepts = concepts_with_synonyms(required)
+
+    # ----- Step 3b: the kind of product asked for -----
+    # First try only that kind (only graphics cards for "ვიდეო ბარათი 2000 ლარამდე"; only
+    # PCs for "PC with RTX 3060"). If that finds no real match (a product filed wrongly),
+    # the usual search below runs, with the kind as a ranking tier. The web page's own
+    # category filter, when set, wins.
+    if _scope is None and not filters.categories:
+        targets, drop = request_scope(required, concepts)
+        if targets:
+            scoped = hybrid_search(
+                conn, request, filters=replace(filters, categories=targets), limit=limit,
+                vectors=vectors, vocabulary=vocab, _scope=(targets, drop),
+            )  # fmt: skip
+            # Real matches, or ones only over budget or out of stock: still the kind asked
+            # for (with the relaxation said). Relaxing the kind itself would show other
+            # products, so then the usual search runs instead.
+            if scoped.good or scoped.kind in ("over_budget", "out_of_stock"):
+                return scoped
     context_concepts = concepts_with_synonyms(context) if required != keywords else []
     # A synonym with a category ("graphics card" -> pc_components/gpu) says what kind of
     # product is wanted: products filed there rank above ones that only mention the words.
@@ -375,8 +458,10 @@ def hybrid_search(
             else:
                 note = "Nothing in the chosen price range; matches at other prices"
             return result("over_budget", hits, note, relaxed=relaxed)
-    # 5b: the category and store filters.
-    if filters.categories or filters.stores:
+    # 5b: the category and store filters. Not in a scoped try: there the categories ARE
+    # the kind asked for ("RTX 3060" = graphics cards; all of them out of stock is the
+    # answer, not the PCs that contain one), so the stock step comes next.
+    if (filters.categories or filters.stores) and _scope is None:
         loose = replace(loose, categories=[], stores=[])
         relaxed.append("categories and stores")
         if found := concept_matches(conn, concepts, loose, pool):

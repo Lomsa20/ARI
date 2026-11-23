@@ -327,16 +327,39 @@ _RULES: list[tuple[str, str, str | None]] = [
     (r"mini ?pc|\bnuc\b|მინი კომპიუტერ|beelink|minisforum", "computers", "mini_pc"),
     (
         (
+            # Georgian "კომპიუტერი/-ები" (a computer, computers) but not the genitive
+            # "კომპიუტერის" ("a gaming computer's mouse" is a mouse).
             r"desktop pc|desktop computer|gaming pc|all-in-one|სისტემური ბლოკ|\bimac\b|"
-            r"სათამაშო კომპიუტერ|პერსონალური კომპიუტერ|დესკტოპ|"
+            r"სათამაშო კომპიუტერ(?:ი|ები)?\b|პერსონალური კომპიუტერ(?:ი|ები)?\b|დესკტოპ|"
             # All-in-one PCs written with spaces ("HP 205 G4 22 All in One PC"; not an
             # "All in one" microphone), "AIO PC" (not an AIO liquid CPU cooler), and the
             # Georgian names: მონობლოკი (monoblock), AIO / office / gaming computer.
             r"\ball in one (?:pc|computer)|\baio (?:pc|computer)|მონობლოკ|"
-            r"aio კომპიუტერ|საოფისე კომპიუტერ|გეიმინგ კომპიუტერ|"
+            r"aio კომპიუტერ(?:ი|ები)?\b|საოფისე კომპიუტერ(?:ი|ები)?\b|გეიმინგ კომპიუტერ(?:ი|ები)?\b|"
             # A store's section of complete computers ("Computers > PCShop Desktops"):
             # only the plural, so a "desktop microphone" stays a microphone.
             r"\bdesktops\b"
+        ),
+        "computers",
+        "desktop",
+    ),
+    # --- A processor and a laptop screen size in one title is a laptop ("ASUS TUF Gaming
+    # 15.6 AMD Ryzen 7 ... RTX 4050 16/512GB": TUF is also a graphics card line) ---
+    (
+        (
+            r"^(?=.*(?:core\s?(?:i\d|ultra)|\bi[3579]-\d{4,5}|ryzen))"
+            r"(?=.*\b1[1-8]\.\d\b(?!\s*(?:ghz|mm|cm|v|a|w)\b))"
+        ),
+        "computers",
+        "laptop",
+    ),
+    # --- A processor and a graphics chip in one title is a whole PC ("I5-10400F RAM 16GB
+    # SSD 2TB RTX 3080", "AMD Ryzen 5 5500 RTX 3060TI 8GB"): a part's listing never names
+    # both. "RX Vega" (a processor's built-in graphics) has no model number ---
+    (
+        (
+            r"^(?=.*(?:core\s?(?:i\d|ultra)|\bi[3579]-\d{4,5}|ryzen\s?[3579]|xeon))"
+            r"(?=.*\b(?:rtx|gtx|rx)\s?-?\d{3,4})"
         ),
         "computers",
         "desktop",
@@ -349,7 +372,7 @@ _RULES: list[tuple[str, str, str | None]] = [
     (
         (
             r"^(?!.*\bfor (?:amd|intel|ryzen|core)\b)"  # "SSD for Ryzen builds": a part
-            r"(?=.*(?:core\s?(?:i\d|ultra)|ryzen|athlon|celeron|pentium|xeon))"
+            r"(?=.*(?:core\s?(?:i\d|ultra)|\bi[3579]-\d{4,5}|ryzen|athlon|celeron|pentium|xeon))"
             r"(?=.*(?:\bram\b|\bddr\d))"
             r"(?=.*(?:(?:ssd|hdd|nvme)\s*\d+\s?(?:gb|tb)|\d+\s?(?:gb|tb)\s*(?:ssd|hdd|nvme)))"
         ),

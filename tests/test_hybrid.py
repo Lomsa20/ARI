@@ -50,21 +50,20 @@ class FakeVectors:
 
 
 def test_glued_and_spaced_model_codes_are_the_same(shop):
-    """'rtx4060' must find names written 'RTX 4060', and 'RTX 4060' names written 'RTX4060'."""
+    """'rtx4060' must find names written 'RTX 4060', and 'RTX 4060' names written 'RTX4060'.
+    A chip alone means the part (2026-11-24, the user's rule): the graphics card, not the
+    laptop with one inside; "laptop" in the request finds the laptop."""
     glued = names(
         hybrid_search(shop, "rtx4060", vectors=None, filters=Filters(in_stock_only=False))
     )
     spaced = names(
         hybrid_search(shop, "RTX 4060", vectors=None, filters=Filters(in_stock_only=False))
     )
-    assert (
-        set(glued)
-        == set(spaced)
-        == {
-            "ASUS GeForce RTX 4060 Dual 8GB",
-            "Laptop Lenovo LOQ (i5-12450HX/RTX4060/16GB)",
-        }
+    assert set(glued) == set(spaced) == {"ASUS GeForce RTX 4060 Dual 8GB"}
+    laptop = names(
+        hybrid_search(shop, "rtx4060 laptop", vectors=None, filters=Filters(in_stock_only=False))
     )
+    assert "Laptop Lenovo LOQ (i5-12450HX/RTX4060/16GB)" in laptop
 
 
 def test_typo_is_corrected_and_suggested(shop):

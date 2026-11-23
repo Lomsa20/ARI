@@ -281,3 +281,26 @@ def test_store_sections_of_complete_computers(breadcrumbs, name):
 def test_georgian_case_word_is_not_always_a_phone_case(text, expected):
     """ქეის ("case") names phone cases, but also PC cases and case coolers."""
     assert classify(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        # pclion.ge writes the processor as "I5-12400F" (no "Core"): still a PC.
+        ("I5-10400F RAM 16GB SSD 2TB RTX 3080 10G", ("computers", "desktop")),
+        # A processor and a graphics chip in one title: a whole PC.
+        ("AMD Ryzen 5 5500 RTX 3060TI 8GB", ("computers", "desktop")),
+        # A processor and a laptop screen size: a laptop (TUF is also a GPU line).
+        ("ASUS TUF Gaming 15.6 AMD Ryzen 7 7000 Series RTX 4050 16/512GB", ("computers", "laptop")),
+        # "a gaming computer's mouse" (genitive) is a mouse, not a computer.
+        ("სადენიანი სათამაშო კომპიუტერის მაუსი hoco", ("peripherals", "mouse")),
+        ("სათამაშო კომპიუტერი Ryzen 5", ("computers", "desktop")),
+        # Parts stay parts.
+        ("ASUS TUF Gaming RTX 3070 8GB", ("pc_components", "gpu")),
+        ("AMD Ryzen 7 5800X 3.8 GHz", ("pc_components", "cpu")),
+    ],
+)
+def test_whole_computers_by_their_parts(name, expected):
+    """Found on 2026-11-24: 344 pclion.ge PCs were filed as GPUs or RAM, so "PC with RTX
+    3060" found none and "RTX 3060" showed PCs."""
+    assert classify(name) == expected

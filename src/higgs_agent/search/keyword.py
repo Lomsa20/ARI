@@ -36,7 +36,7 @@ STOPWORDS = {
     "need", "want", "looking", "buy", "cheap", "cheapest", "best", "good", "some", "any",
     "საუკეთესო",  # "best": a wish, not a word product names contain
     "something", "anything", "thing", "things", "your", "our", "is", "it", "that", "this",
-    "price", "prices", "gel", "lari", "please", "under", "below", "max", "up",
+    "price", "prices", "gel", "lari", "please", "under", "below", "max", "up", "like",
     "და", "ან", "მინდა", "მჭირდება", "იაფი", "კარგი", "ფასი", "ფასები", "ლარი", "ლარამდე",
 }  # fmt: skip
 # Georgian endings removed before prefix matching, so "ლეპტოპი" (a laptop) also finds
@@ -73,7 +73,7 @@ class Filters:
 
     max_price: float | None = None  # GEL; products with an unknown price are excluded
     min_price: float | None = None  # GEL; likewise
-    categories: list[str] = field(default_factory=list)  # top-level keys; empty = all
+    categories: list[str] = field(default_factory=list)  # "category" or "category/sub"; empty = all
     stores: list[str] = field(default_factory=list)  # domains; empty = all
     in_stock_only: bool = True  # hide products marked out of stock (unknown stock is shown)
 
@@ -229,8 +229,10 @@ def filter_sql(filters: Filters) -> tuple[str, list[object]]:
         sql.append("p.price_gel IS NOT NULL AND p.price_gel >= ?")
         args.append(filters.min_price)
     if filters.categories:
-        sql.append(f"p.category IN ({','.join('?' * len(filters.categories))})")
-        args += filters.categories
+        # "category" or "category/subcategory" (the search's scope: "pc_components/gpu").
+        parts = [_category_sql(target) for target in filters.categories]
+        sql.append("(" + " OR ".join(f"({cond})" for cond, _ in parts) + ")")
+        args += [arg for _, part_args in parts for arg in part_args]
     if filters.stores:
         sql.append(f"p.store IN ({','.join('?' * len(filters.stores))})")
         args += filters.stores
