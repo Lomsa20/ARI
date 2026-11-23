@@ -10,7 +10,9 @@ Tables:
   store_status  last pipeline result per store (works / needs_fallback / blocked /
                 unreachable); docs/stores.md is generated from it
   store_candidates  domains that might be stores we're missing: suggested on the web page
-                or found by `higgs discover`; vetted and onboarded by stores/discovery.py
+                or found by `higgs discover`; vetted and onboarded by scrapers/onboarding.py
+  product_groups  which products are the same product across stores: written by
+                catalog/grouping.regroup() (`higgs regroup`), read by the web page
 
 Pipeline position: scrape -> [catalog] -> search -> agent. The pipeline writes here;
 search (M2) and the agent (M3) read.
@@ -79,6 +81,14 @@ CREATE TABLE IF NOT EXISTS store_candidates (
     found_at   TEXT NOT NULL,
     checked_at TEXT
 );
+
+-- One row per product: the id of its cross-store group (catalog/grouping.py). Rebuilt
+-- from scratch by `higgs regroup`; products scraped since then have no row yet.
+CREATE TABLE IF NOT EXISTS product_groups (
+    product_id TEXT PRIMARY KEY,
+    group_id   TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_product_groups_group ON product_groups(group_id);
 
 CREATE TABLE IF NOT EXISTS store_status (
     domain          TEXT PRIMARY KEY,

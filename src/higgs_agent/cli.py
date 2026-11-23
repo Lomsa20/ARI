@@ -209,6 +209,19 @@ def reclassify(verbose: bool = False) -> None:
 
 
 @app.command()
+def regroup() -> None:
+    """Recompute which listings are the same product across stores (catalog/grouping.py)."""
+    from higgs_agent.catalog.grouping import regroup as regroup_catalog
+
+    result = regroup_catalog(db.connect())
+    typer.echo(
+        f"groups in 2+ stores: {result.groups_before} with the strict key -> "
+        f"{result.groups_after} with shared model codes ({result.products_after} products, "
+        f"{result.links} code links)"
+    )
+
+
+@app.command()
 def classify(
     local: Annotated[
         bool, typer.Option("--local/--cloud", help="Local qwen3:8b (default) or Claude")

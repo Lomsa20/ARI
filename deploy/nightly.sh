@@ -5,7 +5,9 @@
 #      stock are today's; stores run in parallel, each at its own polite rate
 #   2. re-apply the category rules to the stored catalog
 #   3. let the local qwen3 place what is still in "other" (cached: only new products)
-#   4. refresh the search indexes (only changed products are re-embedded)
+#   4. recompute which listings are the same product across stores (needs the final
+#      categories, so after steps 2-3)
+#   5. refresh the search indexes (only changed products are re-embedded)
 #
 # Heavy on the CPU and on Ollama, which is why it runs at night: searches during this
 # job skip the meaning-based list after 3 s instead of waiting.
@@ -23,6 +25,7 @@ echo "== nightly job started $(date -Is)"
 higgs scrape --no-llm --fresh --workers 8
 higgs reclassify
 higgs classify --local
+higgs regroup
 higgs index
 higgs coverage
 echo "== nightly job finished $(date -Is)"

@@ -41,6 +41,7 @@ from starlette.concurrency import run_in_threadpool
 
 from higgs_agent.catalog import db
 from higgs_agent.catalog.categories import OUT_OF_SCOPE_CATEGORY, TAXONOMY
+from higgs_agent.catalog.grouping import MATCH_KEY_SQL, group_members, match_keys
 from higgs_agent.catalog.models import Product
 from higgs_agent.catalog.normalize import display_name
 from higgs_agent.config import WEB_SEARCH_ENABLED, load_stores
@@ -102,15 +103,17 @@ def _offer_key(product: Product) -> tuple:
 def group_products(conn: sqlite3.Connection, hits: list[tuple[Product, list[str]]]) -> list[Card]:
     """Group search hits into cards, adding the other stores that sell the same product.
 
-    Products share a card when they share a group_key (brand + manufacturer part number,
-    catalog/models.py), with at most ONE row per store: two listings of one store under
-    the same key are variants (an HDMI cable series "HD104" in 1 m and 5 m), so the second
-    gets its own card. The other stores' offers come from the catalog even when the search
-    didn't rank them, so every card shows the full price comparison. Read-only.
+    Products share a card when they are the same product across stores: the cross-store
+    group from catalog/grouping.py (`higgs regroup`), else the strict group_key. A card has
+    at most ONE row per store: two listings of one store in a group are variants (an HDMI
+    cable series "HD104" in 1 m and 5 m), so the second gets its own card. The other
+    stores' offers come from the catalog even when the search didn't rank them, so every
+    card shows the full price comparison. Read-only.
     """
+    keys_of = match_keys(conn, [p.id for p, _ in hits])
     cards: dict[str, Card] = {}
     for product, signals in hits:
-        key = product.group_key or product.id
+        key = keys_of.get(product.id, product.id)
         card = cards.get(key)
         if card and any(o.url == product.url for o in card.offers):
             card.signals = sorted(set(card.signals) | set(signals))  # found twice
@@ -119,19 +122,14 @@ def group_products(conn: sqlite3.Connection, hits: list[tuple[Product, list[str]
             key = product.id  # the same store again: a variant, so a card of its own
         cards[key] = Card(id=f"g-{key}"[:80], product=product, offers=[product], signals=signals)
 
-    # The other stores' offers, in one query for all cards; cheapest first, so a store
-    # with several listings under the key contributes its cheapest one.
-    keys = [c.product.group_key for c in cards.values() if c.product.group_key]
-    if keys:
-        rows = conn.execute(
-            f"SELECT * FROM products WHERE group_key IN ({','.join('?' * len(keys))}) "
-            "AND category != ?",
-            [*keys, OUT_OF_SCOPE_CATEGORY],
-        ).fetchall()
-        for offer in sorted((db.row_to_product(r) for r in rows), key=_offer_key):
-            card = cards.get(offer.group_key)
-            if card and all(o.store != offer.store for o in card.offers):
-                card.offers.append(offer)
+    # The other stores' offers, for all cards at once; cheapest first, so a store with
+    # several listings in a group contributes its cheapest one.
+    members = group_members(conn, list(cards))
+    offers = sorted(((k, db.row_to_product(r)) for k, r in members), key=lambda x: _offer_key(x[1]))
+    for key, offer in offers:
+        card = cards.get(key)
+        if card and all(o.store != offer.store for o in card.offers):
+            card.offers.append(offer)
     for card in cards.values():
         card.offers.sort(key=_offer_key)
     return list(cards.values())
@@ -142,16 +140,22 @@ def browse_most_stores(
 ) -> list[tuple[Product, list[str]]]:
     """Products within the filters, those sold by the most stores first (no query).
 
-    The store count is per group_key (the same product across stores); a product with
-    no group key counts as one store. Then in stock first, then cheapest. Read-only.
+    The store count is per cross-store group (catalog/grouping.py MATCH_KEY_SQL); a
+    product in no group counts as one store. Then in stock first, then cheapest. Read-only.
     """
     where, args = filter_sql(filters)
+    # keyed: every searchable product with its group key; counts: stores per group.
     rows = conn.execute(
-        f"""SELECT p.*, CASE WHEN p.group_key = '' THEN 1 ELSE
-                (SELECT COUNT(DISTINCT q.store) FROM products q
-                 WHERE q.group_key = p.group_key AND q.category != 'out_of_scope') END AS n
-            FROM products p WHERE {where}
-            ORDER BY n DESC, p.in_stock IS 0, p.price_gel IS NULL, p.price_gel LIMIT ?""",
+        f"""WITH keyed AS (
+                SELECT p.id, p.store, {MATCH_KEY_SQL} AS k FROM products p
+                LEFT JOIN product_groups g ON g.product_id = p.id
+                WHERE p.category != 'out_of_scope'),
+            counts AS (SELECT k, COUNT(DISTINCT store) AS n FROM keyed GROUP BY k)
+            SELECT p.* FROM products p
+            JOIN keyed ON keyed.id = p.id JOIN counts ON counts.k = keyed.k
+            WHERE {where}
+            ORDER BY counts.n DESC, p.in_stock IS 0, p.price_gel IS NULL, p.price_gel
+            LIMIT ?""",
         [*args, limit],
     ).fetchall()
     return [(db.row_to_product(r), ["filters"]) for r in rows]
