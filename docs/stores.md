@@ -19,11 +19,11 @@ Which stores the generic scraper handles, and how well. The table below is **gen
 | pcshop.ge | **works** | sitemap | 4081 | 99% | 26 pages waiting for the LLM fallback; 1 out of scope | 2026-11-21 13:42 |
 | ee.ge | **works** | sitemap | 3041 | 100% | 1 pages waiting for the LLM fallback; 72 out of scope | 2026-11-22 19:29 |
 | zoommer.ge | **works** | sitemap | 2403 | 100% | 1 fetch errors | 2026-11-21 15:37 |
-| itworks.ge | not checked yet | - | - | - |  | - |
+| itworks.ge | **works** | sitemap | 1878 | 100% | 1878 pages read with CSS selectors | 2026-11-23 18:29 |
 | gstore.ge | **works** | sitemap | 871 | 100% | 1 pages waiting for the LLM fallback; 21 fetch errors | 2026-11-21 13:50 |
 | luckystore.ge | **works** | sitemap | 580 | 99% | 4 pages waiting for the LLM fallback; 67 out of scope | 2026-11-21 13:46 |
-| pclion.ge | not checked yet | - | - | - |  | - |
-| breezy.ge | **needs_fallback** | sitemap | 389 | 41% | 568 pages waiting for the LLM fallback; product URLs found by sampling URL patterns | 2026-11-21 13:51 |
+| pclion.ge | **works** | sitemap | 936 | 84% | 936 pages read with CSS selectors; 177 pages waiting for the LLM fallback; product URLs found by sampling URL patterns | 2026-11-23 18:17 |
+| breezy.ge | **needs_fallback** | sitemap | 389 | 40% | 575 pages waiting for the LLM fallback; product URLs found by sampling URL patterns | 2026-11-23 18:15 |
 | veli.store | not checked yet | - | - | - |  | - |
 | megatechnica.ge | **works** | sitemap | 564 | 100% | 2154 out of scope; 2 fetch errors | 2026-11-21 15:40 |
 | elshop.ge | **works** | sitemap | 9967 | 83% | 2061 pages waiting for the LLM fallback; 113 out of scope | 2026-11-22 18:24 |
@@ -108,4 +108,9 @@ Every domain `higgs discover` or the web page's suggestion box has queued, and w
 |---|---|---|---|---|---|
 | gamers.ge | web-form | added | all checks passed [40 pages: JSON-LD 39/40, GEL 39/39, tech 35/39, errors 0/40] | 2026-11-22T08:07 | 2026-11-22T08:08 |
 | adashop.ge | web-form | failed | blocked: bot challenge (HTTP 403) | 2026-11-22T08:07 | 2026-11-22T08:08 |
+| baon.ge | brief 3.3 (web research) | failed | unreachable: DNS failure: HTTPSConnectionPool(host='baon.ge', port=443): Max retries exceeded with url: /robots.txt (Caused by NameResolutionError("HTTPSConnection(host='baon.g | 2026-11-23T17:59 | 2026-11-23T17:59 |
+| metromart.ge | brief 3.3 (web research) | failed | too few pages with product JSON-LD (0/40) [40 pages: JSON-LD 0/40, GEL 0/0, tech 0/0, errors 0/40] | 2026-11-23T17:59 | 2026-11-23T18:01 |
+| mobo.ge | brief 3.3 (web research) | failed | only 0 product URLs found (needs 40) | 2026-11-23T17:59 | 2026-11-23T18:01 |
+| onshop.ge | brief 3.3 (web research) | failed | unreachable: connection failed: HTTPSConnectionPool(host='onshop.ge', port=443): Max retries exceeded with url: /robots.txt (Caused by ConnectTimeoutError(<HTTPSConnection(host='onsh | 2026-11-23T17:59 | 2026-11-23T18:02 |
+| onoff.ge | brief 3.3 (web research) | failed | blocked: robots.txt disallows the whole site | 2026-11-23T17:59 | 2026-11-23T18:02 |
 <!-- discovery-log:end -->
