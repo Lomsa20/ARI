@@ -245,3 +245,31 @@ def test_most_stores_sort_and_clean_titles(catalog):
     data = client(catalog).get("/api/search", params={"category": "power", "sort": "stores"}).json()
     assert data["cards"][0]["stores"] == 3 and len(data["cards"][0]["offers"]) == 3
     assert data["cards"][1]["name"] == "Generic charger"
+
+
+def test_stream_structured_pick_sends_one_sentence(shop):
+    """A model with structured output: ai_start, then ai_done with the template sentence
+    (no token stream, no free-text call); the reason code goes along for the page."""
+    from higgs_agent.ai_pick import Pick
+
+    class Structured(FakeStreamingLLM):
+        """Streams nothing; its structured output picks product 1 as the best match."""
+
+        def with_structured_output(self, schema, method=None):
+            """The structured runnable: ainvoke returns a canned Pick."""
+
+            class Runner:
+                """Returns the canned pick."""
+
+                async def ainvoke(self, messages):
+                    """Pick product 1."""
+                    return Pick(product=1, reason="best_match")
+
+            return Runner()
+
+    stream = events(
+        client(shop, llm=Structured([])).get("/api/stream", params={"q": "RTX 5060"}).text
+    )
+    assert [name for name, _ in stream] == ["ai_start", "ai_done", "done"]
+    done = dict(stream)["ai_done"]
+    assert done["reason"] == "best_match" and done["text"].startswith("[1] ")

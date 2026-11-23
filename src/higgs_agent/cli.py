@@ -27,6 +27,7 @@ from typing import Annotated
 
 import typer
 
+from higgs_agent.ai_pick import ai_recommendation, make_local_llm
 from higgs_agent.catalog import db
 from higgs_agent.catalog.coverage import write_coverage
 from higgs_agent.config import (
@@ -41,8 +42,8 @@ from higgs_agent.config import (
     make_chat_model,
     select_stores,
 )
-from higgs_agent.find import ai_recommendation, format_table, make_local_llm
 from higgs_agent.find import find as find_products
+from higgs_agent.find import format_table
 from higgs_agent.scrapers.http import PoliteClient, host_of
 from higgs_agent.scrapers.jsonld import extract_jsonld
 from higgs_agent.scrapers.pipeline import run_stores, status_table

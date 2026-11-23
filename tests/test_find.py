@@ -1,13 +1,14 @@
-"""Tests for find.py and the `higgs find` command: catalog first, web fallback, table, --ai."""
+"""Tests for find.py and the `higgs find` command: catalog first, web fallback, table.
+
+The --ai pick is tested in test_ai_pick.py."""
 
 import pytest
-from langchain_core.messages import AIMessage
 from test_keyword import product
 from typer.testing import CliRunner
 
 from higgs_agent import cli
 from higgs_agent.catalog import db
-from higgs_agent.find import WEB_UNAVAILABLE, ai_messages, ai_recommendation, find, format_table
+from higgs_agent.find import WEB_UNAVAILABLE, find, format_table
 from higgs_agent.search.web import WebSearchUnavailable
 
 
@@ -87,57 +88,6 @@ def test_table_columns_and_unknown_values():
     assert lines[3].split()[2:4] == ["?", "edisonstore.ge"] and lines[3].endswith("web")
 
 
-class StubChat:
-    """A chat model stand-in: returns a canned answer and keeps the prompt it was given."""
-
-    def __init__(self, answer: str):
-        """answer: the text the 'model' replies with."""
-        self.answer, self.prompts = answer, []
-
-    def invoke(self, messages):
-        """Record the messages and reply like a LangChain chat model."""
-        self.prompts.append(messages)
-        return AIMessage(content=self.answer)
-
-
-def test_ai_recommendation_sees_only_the_table_products():
-    """One call; the prompt lists exactly the shown products; any <think> block is removed."""
-    chat = StubChat("<think>hmm</think>Take the MSI RTX 4060 at 1099 GEL.")
-    shown = [product("MSI GeForce RTX 4060", 1099.0, store="pcshop.ge")]
-    text = ai_recommendation("RTX 4060", shown, llm=chat)
-    assert text == "Take the MSI RTX 4060 at 1099 GEL."
-    assert len(chat.prompts) == 1
-    prompt = chat.prompts[0][1].content
-    assert "1. MSI GeForce RTX 4060 | 1099 GEL | pcshop.ge" in prompt and "2." not in prompt
-
-
-def test_ai_prompt_is_compact():
-    """Prompt time on a laptop CPU grows with its size: at most 5 products, no URLs, store
-    ids removed; only the markers that matter for the pick ("web", "out of stock")."""
-    shown = [product(f"Kingston SSD {i} (4814)L", 100.0 + i, store="pcshop.ge") for i in range(8)]
-    shown[1].source, shown[2].in_stock = "web", False
-    human = ai_messages("SSD", shown)[1].content
-    assert "5. Kingston SSD 4 | 104 GEL | pcshop.ge" in human and "6." not in human
-    assert "2. Kingston SSD 1 | 101 GEL | pcshop.ge | web" in human
-    assert "3. Kingston SSD 2 | 102 GEL | pcshop.ge | out of stock" in human
-    assert "http" not in human and "(4814)" not in human
-
-
-def test_ai_recommendation_failure_is_a_message_not_a_crash():
-    """Ollama not running / model not pulled: `find` still prints its table."""
-
-    class Broken:
-        """A chat model whose every call fails."""
-
-        def invoke(self, messages):
-            """Fail like an unreachable Ollama server."""
-            raise ConnectionError("connection refused")
-
-    assert ai_recommendation("x", [product("a", 1.0)], llm=Broken()).startswith(
-        "AI recommendation unavailable"
-    )
-
-
 def test_cli_find_prints_heading_and_table(shop, monkeypatch):
     """`higgs find` end to end on the test catalog, with web search switched off."""
     monkeypatch.setattr(cli.db, "connect", lambda *a, **k: shop)
@@ -154,12 +104,3 @@ def test_over_budget_matches_are_reported_as_too_expensive(shop):
         == "Nothing under 500 GEL; the cheapest catalog matches cost from 1,099.00 GEL"
     )
     assert [p.name for p in result.products] == ["MSI GeForce RTX 4060 Ventus 2X 8GB"]
-
-
-def test_ai_reply_language_follows_the_request():
-    """English request -> 'Reply in English'; Georgian letters -> 'Reply in Georgian'."""
-    shown = [product("MSI GeForce RTX 4060", 1099.0, store="pcshop.ge")]
-    for request, language in [("RTX 4060", "English"), ("ვიდეო ბარათი RTX 4060", "Georgian")]:
-        chat = StubChat("ok")
-        ai_recommendation(request, shown, llm=chat)
-        assert chat.prompts[0][0].content.endswith(f"Reply in {language}.")

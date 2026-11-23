@@ -1,0 +1,323 @@
+"""The AI pick: the local model chooses a product, code writes the sentence.
+
+Used by the web page (the "AI pick" panel) and by `higgs find --ai`.
+
+How one pick works:
+  1. The model (qwen3:8b in Ollama, thinking off) sees the request and the first
+     AI_PRODUCTS products in compact form, and answers ONLY with structured output:
+     {"product": <number in the list>, "reason": <one reason code>}. A few JSON tokens
+     instead of two sentences: Georgian answers were 145-235 tokens (28-74 s on the laptop
+     CPU), because Georgian script costs more tokens per word.
+  2. Code checks every claim it can: "cheapest" must really be the lowest price, "only in
+     stock" the only one in stock, "most stores" the widest offer, "exact part" a matching
+     part number. A claim that doesn't hold becomes "best_match": the model chooses, but it
+     can't make the page state something false.
+  3. Code writes the sentence from a Georgian or English template, with the name, price
+     and store taken from the catalog (never from the model). It starts with "[n]", which
+     the web page turns into a link to card n.
+  4. If the output doesn't parse or names a product that isn't in the list, the previous
+     approach runs instead: a free-text answer of at most 2 sentences (FALLBACK_PROMPT),
+     grounded in the same list.
+
+Pipeline position: scrape -> catalog -> search -> [agent / user interface].
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from dataclasses import dataclass
+from typing import Literal
+
+from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import HumanMessage, SystemMessage
+from pydantic import BaseModel, Field
+
+from higgs_agent.catalog.models import Product
+from higgs_agent.catalog.normalize import display_name, query_part_numbers
+from higgs_agent.config import (
+    AI_MAX_TOKENS,
+    AI_PRODUCTS,
+    LOCAL_LLM_KEEP_ALIVE,
+    LOCAL_LLM_MODEL,
+    OLLAMA_URL,
+)
+
+log = logging.getLogger(__name__)
+
+_GEORGIAN = re.compile(r"[ა-ჿ]")  # Georgian (Mkhedruli) letters
+
+
+# ===== The model =====
+def make_local_llm(num_predict: int = AI_MAX_TOKENS, model: str = LOCAL_LLM_MODEL) -> BaseChatModel:
+    """The local model (qwen3 in Ollama) with thinking switched off (reasoning=False).
+
+    Without that, qwen3 writes a long <think> section first, which is slow on a laptop CPU.
+    temperature=0 keeps the answer repeatable. num_predict caps the answer in tokens (a
+    runaway answer would keep the user waiting); `higgs classify --local` passes more for
+    its JSON lists. keep_alive keeps the model loaded between requests, so a pick after a
+    pause doesn't start with a reload.
+    """
+    from langchain_ollama import ChatOllama  # imported here: only needed for AI features
+
+    return ChatOllama(
+        model=model,
+        base_url=OLLAMA_URL,
+        reasoning=False,
+        temperature=0,
+        num_predict=num_predict,
+        keep_alive=LOCAL_LLM_KEEP_ALIVE,
+    )
+
+
+def language_of(request: str) -> Literal["ka", "en"]:
+    """The reply language: Georgian if the request has Georgian letters, else English.
+
+    Decided in code, not by the model: qwen3 sometimes answered an English request in
+    Georgian when the product names were Georgian.
+    """
+    return "ka" if _GEORGIAN.search(request) else "en"
+
+
+def product_lines(products: list[Product], store_counts: list[int] | None = None) -> str:
+    """The numbered product list the model sees, in compact form.
+
+    "1. <name> | <price> GEL | <store>", plus "| N stores" / "| web" / "| out of stock"
+    when they apply. Name without the store's item number, cut to 60 characters. No URLs
+    or other columns: the model needs none of them to choose, and each costs prompt time
+    (~35-40 prompt tokens/s on the laptop CPU).
+    """
+    lines = []
+    for i, p in enumerate(products[:AI_PRODUCTS], start=1):
+        price = f"{p.price_gel:g} GEL" if p.price_gel is not None else "price unknown"
+        extra = (
+            f" | {store_counts[i - 1]} stores" if store_counts and store_counts[i - 1] > 1 else ""
+        )
+        extra += " | web" if p.source == "web" else ""
+        extra += " | out of stock" if p.in_stock is False else ""
+        lines.append(f"{i}. {display_name(p.name)[:60]} | {price} | {p.store}{extra}")
+    return "\n".join(lines)
+
+
+# ===== Structured pick =====
+Reason = Literal[
+    "best_match", "cheapest", "only_in_stock", "most_stores", "exact_part", "none_fits"
+]
+
+
+class Pick(BaseModel):
+    """The model's whole answer: which product, and why (one fixed code)."""
+
+    product: int = Field(description="The number of the chosen product in the list; 0 if none fits")
+    reason: Reason = Field(
+        description=(
+            "best_match: fits the request best; cheapest: the cheapest that fits; "
+            "only_in_stock: the only one in stock; most_stores: sold by the most stores; "
+            "exact_part: the exact part number asked for; none_fits: nothing fits"
+        )
+    )
+
+
+PICK_PROMPT = (
+    "Choose the best product for the request from the numbered list. Answer with "
+    '"product" (its number; 0 if none fits) and "reason": best_match (fits the request '
+    "best), cheapest (the cheapest that fits), only_in_stock (the only one in stock), "
+    "most_stores (sold by the most stores), exact_part (the exact part number asked for) "
+    "or none_fits. Never choose a number that is not in the list."
+)
+
+# Sentence templates. {n} becomes "[n]" (a link on the web page); name, price and store
+# come from the catalog. "{web}" adds the unverified-web warning when it applies.
+TEMPLATES: dict[str, dict[str, str]] = {
+    "en": {
+        "best_match": "[{n}] {name} is the best match for your request: {price} at {store}.{web}",
+        "cheapest": "[{n}] {name} is the cheapest fitting option: {price} at {store}.{web}",
+        "only_in_stock": "[{n}] {name} is the only one in stock: {price} at {store}.{web}",
+        "most_stores": "[{n}] {name} is sold by the most stores ({stores}); the lowest price is {price} at {store}.{web}",
+        "exact_part": "[{n}] {name} is the exact part you asked for: {price} at {store}.{web}",
+        "none_fits": "None of these products fits your request well. Try other words or remove a filter.",
+        "web": " It comes from a web search and is not verified.",
+    },
+    "ka": {
+        "best_match": "[{n}] {name} ყველაზე კარგად შეესაბამება თქვენს მოთხოვნას: {price}, {store}.{web}",
+        "cheapest": "[{n}] {name} ყველაზე იაფი შესაფერისი ვარიანტია: {price}, {store}.{web}",
+        "only_in_stock": "[{n}] {name} ერთადერთია, რომელიც მარაგშია: {price}, {store}.{web}",
+        "most_stores": "[{n}] {name} ყველაზე მეტ მაღაზიაში იყიდება ({stores}); ყველაზე დაბალი ფასია {price}, {store}.{web}",
+        "exact_part": "[{n}] {name} ზუსტად ის ნაწილია, რომელიც მოითხოვეთ: {price}, {store}.{web}",
+        "none_fits": "ჩამოთვლილთაგან არცერთი პროდუქტი კარგად არ შეესაბამება მოთხოვნას. სცადეთ სხვა სიტყვები ან მოხსენით ფილტრი.",
+        "web": " ეს ინტერნეტ-ძიების შედეგია და გადამოწმებული არ არის.",
+    },
+}  # fmt: skip
+
+
+@dataclass
+class PickResult:
+    """What the AI pick produced."""
+
+    text: str  # the sentence (template) or the free-text answer (fallback)
+    index: int | None  # 0-based index of the chosen product; None if none or unknown
+    reason: str  # the (checked) reason code; "free_text" for the fallback
+    structured: bool  # True: structured output + template; False: free-text fallback
+
+
+def pick_messages(
+    request: str, products: list[Product], store_counts: list[int] | None = None
+) -> list[SystemMessage | HumanMessage]:
+    """The prompt for the structured pick (no reply language: code writes the sentence)."""
+    listing = product_lines(products, store_counts)
+    return [SystemMessage(PICK_PROMPT), HumanMessage(f"Request: {request}\n\nProducts:\n{listing}")]
+
+
+def check_reason(
+    pick: Pick, request: str, shown: list[Product], store_counts: list[int] | None
+) -> Reason:
+    """The model's reason if the facts support it, else "best_match" (module docstring, 2)."""
+    chosen = shown[pick.product - 1]
+    prices = [p.price_gel for p in shown if p.price_gel is not None and p.in_stock is not False]
+    counts = store_counts[: len(shown)] if store_counts else []
+    mine = counts[pick.product - 1] if counts else 0
+    # Whether the facts support each reason code can check; best_match is the model's
+    # judgement and stays as it is.
+    supported = {
+        "cheapest": chosen.price_gel is not None
+        and bool(prices)
+        and chosen.price_gel <= min(prices),
+        "only_in_stock": chosen.in_stock is True and sum(p.in_stock is True for p in shown) == 1,
+        "most_stores": mine >= 2 and mine == max(counts, default=0),
+        "exact_part": bool(set(query_part_numbers(request)) & set(chosen.part_numbers_normalized)),
+    }
+    return pick.reason if supported.get(pick.reason, True) else "best_match"
+
+
+def pick_sentence(
+    pick: Pick,
+    request: str,
+    products: list[Product],
+    store_counts: list[int] | None = None,
+) -> PickResult | None:
+    """Turn a structured pick into a checked sentence; None if the pick is unusable.
+
+    Unusable: a product number outside the list (other than 0 with none_fits).
+    """
+    shown = products[:AI_PRODUCTS]
+    words = TEMPLATES[language_of(request)]
+    if pick.reason == "none_fits" or pick.product == 0:
+        if pick.reason != "none_fits":
+            return None  # product 0 without "none fits": contradictory, use the fallback
+        return PickResult(words["none_fits"], None, "none_fits", True)
+    if not 1 <= pick.product <= len(shown):
+        return None
+    reason = check_reason(pick, request, shown, store_counts)
+    chosen = shown[pick.product - 1]
+    price = f"{chosen.price_gel:,.2f} ₾" if chosen.price_gel is not None else "?"
+    text = words[reason].format(
+        n=pick.product,
+        name=display_name(chosen.name),
+        price=price,
+        store=chosen.store,
+        stores=store_counts[pick.product - 1] if store_counts else "",
+        web=words["web"] if chosen.source == "web" else "",
+    )
+    return PickResult(text, pick.product - 1, reason, True)
+
+
+def structured_pick(
+    llm: BaseChatModel,
+    request: str,
+    products: list[Product],
+    store_counts: list[int] | None = None,
+) -> PickResult | None:
+    """Ask for a structured pick and turn it into a sentence; None means "use the fallback".
+
+    Any failure of the structured call (invalid JSON, schema mismatch, a model that can't
+    do structured output) is logged and gives None. Side effect: one LLM call.
+    """
+    try:
+        pick = llm.with_structured_output(Pick, method="json_schema").invoke(
+            pick_messages(request, products, store_counts)
+        )
+    except Exception as e:  # noqa: BLE001 - any failure here just means: try free text
+        log.info("structured AI pick failed (%s); using the free-text answer", e)
+        return None
+    return pick_sentence(pick, request, products, store_counts) if isinstance(pick, Pick) else None
+
+
+async def structured_pick_async(
+    llm: BaseChatModel,
+    request: str,
+    products: list[Product],
+    store_counts: list[int] | None = None,
+) -> PickResult | None:
+    """The same as structured_pick, for the web server's async event stream."""
+    try:
+        pick = await llm.with_structured_output(Pick, method="json_schema").ainvoke(
+            pick_messages(request, products, store_counts)
+        )
+    except Exception as e:  # noqa: BLE001 - any failure here just means: try free text
+        log.info("structured AI pick failed (%s); using the free-text answer", e)
+        return None
+    return pick_sentence(pick, request, products, store_counts) if isinstance(pick, Pick) else None
+
+
+# ===== Free-text fallback (the previous approach) =====
+# Kept short on purpose: every sentence here costs prompt time on every request.
+FALLBACK_PROMPT = (
+    "Recommend the best product for the request in at most 2 sentences, using ONLY the "
+    "numbered products. Never mention a product, price or store that is not in the list, "
+    "and never invent specifications. Prices are in GEL. A product marked 'web' is from a "
+    "live web search and unverified: say so if you recommend it. If none fits, say so."
+)
+# Extra instruction for the web page, which turns "[2]" into a link to product 2.
+CITE_INSTRUCTION = " Refer to products only in square brackets, like [2], best first."
+
+
+def ai_messages(
+    request: str, products: list[Product], *, cite: bool = False
+) -> list[SystemMessage | HumanMessage]:
+    """The free-text prompt, grounded in the first AI_PRODUCTS products only.
+
+    cite=True asks for "[n]" references (the web page links them to the result cards).
+    The reply language comes from language_of().
+    """
+    language = "Georgian" if language_of(request) == "ka" else "English"
+    system = FALLBACK_PROMPT + (CITE_INSTRUCTION if cite else "") + f" Reply in {language}."
+    return [
+        SystemMessage(system),
+        HumanMessage(f"Request: {request}\n\nProducts:\n{product_lines(products)}"),
+    ]
+
+
+def strip_think(text: str) -> str:
+    """Remove a <think>...</think> block, in case a model ignores reasoning=False."""
+    return re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
+
+
+def ai_unavailable(error: Exception) -> str:
+    """The message shown when the local model can't answer (Ollama down, model missing)."""
+    return (
+        f"AI recommendation unavailable ({type(error).__name__}: {str(error)[:120]}). "
+        f"Is Ollama running, and is the model pulled (ollama pull {LOCAL_LLM_MODEL})?"
+    )
+
+
+# ===== `higgs find --ai` =====
+def ai_recommendation(
+    request: str, products: list[Product], llm: BaseChatModel | None = None
+) -> str:
+    """The AI pick for the CLI table: structured pick first, free text as the fallback.
+
+    The products are numbered as in the table. Returns the sentence, the free-text
+    answer, or a message saying why the AI is unavailable (Ollama not running, model not
+    pulled). Side effects: one or two requests to the local Ollama server.
+    """
+    if not products:
+        return "AI recommendation skipped: there are no products to recommend."
+    try:
+        llm = llm or make_local_llm()
+        if picked := structured_pick(llm, request, products):
+            return picked.text
+        answer = llm.invoke(ai_messages(request, products))
+    except Exception as e:  # noqa: BLE001 - Ollama down / model missing must not break `find`
+        return ai_unavailable(e)
+    text = answer.content if isinstance(answer.content, str) else str(answer.content)
+    return strip_think(text)

@@ -39,6 +39,13 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
+from higgs_agent.ai_pick import (
+    ai_messages,
+    ai_unavailable,
+    make_local_llm,
+    strip_think,
+    structured_pick_async,
+)
 from higgs_agent.catalog import db
 from higgs_agent.catalog.categories import OUT_OF_SCOPE_CATEGORY, TAXONOMY
 from higgs_agent.catalog.grouping import MATCH_KEY_SQL, group_members, match_keys
@@ -53,7 +60,6 @@ from higgs_agent.config import (
     WEB_SEARCH_ENABLED,
     load_stores,
 )
-from higgs_agent.find import ai_messages, ai_unavailable, make_local_llm, strip_think
 from higgs_agent.search.hybrid import HybridResult, VectorSearch, hybrid_search
 from higgs_agent.search.keyword import Filters, filter_sql
 from higgs_agent.search.web import WebSearchUnavailable, search_web
@@ -361,9 +367,12 @@ def create_app(
     async def _events(
         request: Request, q: str, filters: Filters, sort: str, ai: bool
     ) -> AsyncIterator[str]:
-        """The event stream: web (if needed), then AI tokens, then done."""
+        """The event stream: web (if needed), then the AI pick, then done."""
         result, cards = await run_in_threadpool(run_search, q, filters, sort)
-        for_ai: list[tuple[str, Product]] = [(c.id, c.best) for c in cards[:AI_PRODUCTS]]
+        # The AI's candidates: (card id, offer to recommend, number of stores selling it).
+        for_ai: list[tuple[str, Product, int]] = [
+            (c.id, c.best, len({o.store for o in c.offers})) for c in cards[:AI_PRODUCTS]
+        ]
 
         # Step 1: the web, only when the catalog has no good match (same rule as `find`).
         if q.strip() and not result.good and web_enabled:
@@ -378,19 +387,30 @@ def create_app(
                 if not found:
                     raise WebSearchUnavailable("no store page with product data")
                 web_cards = [Card(id=f"w-{i}", product=p, offers=[p]) for i, p in enumerate(found)]
-                for_ai += [(c.id, c.product) for c in web_cards]
+                # First for the AI: the catalog had no good match, so these may answer the
+                # request better than its relaxed cards (the AI sees AI_PRODUCTS at most).
+                for_ai = [(c.id, c.product, 1) for c in web_cards] + for_ai
                 yield _event("web", {"status": "ok", "cards": [card_json(c) for c in web_cards]})
             except WebSearchUnavailable as e:
                 yield _event("web", {"status": "unavailable", "reason": str(e)})
 
-        # Step 2: the AI pick, streamed token by token.
+        # Step 2: the AI pick (ai_pick.py): a structured pick turned into a sentence by
+        # code; if that fails, the free-text answer, streamed token by token.
         if ai and for_ai and q.strip():
-            ids = [card_id for card_id, _ in for_ai]
+            for_ai = for_ai[:AI_PRODUCTS]
+            ids = [card_id for card_id, _, _ in for_ai]
+            products = [p for _, p, _ in for_ai]
+            counts = [n for _, _, n in for_ai]
             yield _event("ai_start", {"refs": ids})
             text = ""
             try:
                 llm = make_llm()
-                messages = ai_messages(q, [p for _, p in for_ai], cite=True)
+                picked = await structured_pick_async(llm, q, products, counts)
+                if picked is not None:
+                    yield _event("ai_done", {"text": picked.text, "reason": picked.reason})
+                    yield _event("done", {})
+                    return
+                messages = ai_messages(q, products, cite=True)
                 # astream: LangChain's async streaming; each chunk is a few characters.
                 async for chunk in llm.astream(messages):
                     if await request.is_disconnected():
