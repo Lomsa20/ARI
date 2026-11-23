@@ -97,9 +97,10 @@ def test_page_and_static_files_are_served(shop):
 
 
 def test_meta_counts_hide_out_of_scope(shop):
-    """Filter counts never include hidden off-topic products."""
+    """Filter counts never include hidden off-topic products, and count products, not
+    store listings: the MSI card sold by two stores counts once (3 listings, 2 products)."""
     meta = client(shop).get("/api/meta").json()
-    assert meta["categories"] == [{"key": "pc_components", "count": 3}]
+    assert meta["categories"] == [{"key": "pc_components", "count": 2}]
     assert {s["domain"] for s in meta["stores"]} == {"pcshop.ge", "comphouse.ge"}
     assert "RTX 5060 under 2000 GEL" in meta["examples"]
 
@@ -312,3 +313,78 @@ def test_meta_and_answers_carry_the_usual_ai_time(shop):
     assert c.get("/api/meta").json()["ai_seconds"] == 35
     stream = dict(events(c.get("/api/stream", params={"q": "RTX 5060"}).text))
     assert stream["ai_done"]["ai_seconds"] == 0  # one near-instant (scripted) answer
+
+
+# ===== Pages (brief part 2) =====
+@pytest.fixture
+def many(catalog):
+    """60 GPUs (several share a price, to test tie-breaking) and 3 HDMI cables."""
+    gpus = [
+        product(f"MSI GeForce RTX 50{i:02d} Ventus", 1500.0 + (i // 4) * 10, store="pcshop.ge",
+                category="pc_components", subcategory="gpu")
+        for i in range(60)
+    ]  # fmt: skip
+    cables = [
+        product(f"HDMI cable {m} m", 10.0 + m, category="cables_and_adapters") for m in (1, 2, 3)
+    ]
+    db.upsert(catalog, gpus + cables)
+    return catalog
+
+
+def walk(c, params) -> list[list[str]]:
+    """Every page of a search: the card ids of each page, in order."""
+    first = c.get("/api/search", params=params).json()
+    pages = [[card["id"] for card in first["cards"]]]
+    for n in range(2, first["pages"] + 1):
+        pages.append(
+            [
+                card["id"]
+                for card in c.get("/api/search", params={**params, "page": n}).json()["cards"]
+            ]
+        )
+    return pages
+
+
+@pytest.mark.parametrize("sort", ["price", "stores"])
+def test_browsing_walks_every_card_once(many, sort):
+    """A category without a query: the real total, 24 per page, and walking all pages
+    shows every card exactly once, even where prices tie (the group key breaks ties)."""
+    c = client(many)
+    params = {"category": "pc_components", "sort": sort}
+    first = c.get("/api/search", params=params).json()
+    assert (first["total"], first["pages"], first["page_size"], first["top"]) == (60, 3, 24, False)
+    pages = walk(c, params)
+    assert [len(p) for p in pages] == [24, 24, 12]
+    seen = [card for p in pages for card in p]
+    assert len(seen) == len(set(seen)) == 60
+    assert walk(c, params) == pages  # the same order every time
+
+
+def test_a_page_past_the_end_shows_the_last_page(many):
+    """?page=99 on a 3-page result answers with page 3 (the page fixes its URL)."""
+    data = client(many).get("/api/search", params={"category": "pc_components", "page": 99}).json()
+    assert data["page"] == 3 and len(data["cards"]) == 12
+
+
+def test_text_search_pages_slice_one_ranked_list(many):
+    """A text search ranks once; its pages are slices of that list (cached), with the
+    real total when the ranking didn't hit its cap."""
+    c = client(many)
+    pages = walk(c, {"q": "RTX", "sort": "price"})
+    assert sum(len(p) for p in pages) == 60 and len({i for p in pages for i in p}) == 60
+
+
+def test_a_capped_ranking_says_top_n(many, monkeypatch):
+    """When the ranking stops at its cap, the total is "the top N", not all matches."""
+    monkeypatch.setattr("higgs_agent.web.app.SEARCH_TOP", 30)
+    data = client(many).get("/api/search", params={"q": "RTX"}).json()
+    assert data["top"] is True and data["total"] == 30 and data["pages"] == 2
+
+
+def test_category_counts_match_the_browse_total(many):
+    """The filter panel counts cards the way browsing does (products, in stock), so
+    "PC components 60" agrees with "Showing 1–24 of 60"."""
+    c = client(many)
+    counts = {x["key"]: x["count"] for x in c.get("/api/meta").json()["categories"]}
+    total = c.get("/api/search", params={"category": "pc_components"}).json()["total"]
+    assert counts["pc_components"] == total == 60

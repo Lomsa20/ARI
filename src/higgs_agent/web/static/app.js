@@ -34,6 +34,10 @@ const TEXT = {
     fromWeb: "From the web (not verified)",
     footer: "Prices come from the stores' pages; each shows when it was checked. Always confirm on the store's site before buying.",
     products: (n) => (n === 1 ? "1 product" : `${n} products`),
+    showing: (a, b, n) => `Showing ${a}–${b} of ${number(n)}`,
+    topShowing: (n, a, b) => `Top ${number(n)} matches, showing ${a}–${b}`,
+    pagesLabel: "Pages", firstPage: "First page", prevPage: "Previous page", nextPage: "Next page",
+    lastPage: "Last page", pageN: (n) => `Page ${n}`, pageOf: (p, n) => `Page ${p} of ${n}`,
     searching: "Searching…",
     didYouMean: "Did you mean",
     over_budget: (p) => `Nothing under ${money(p.max)}. The cheapest matches cost from ${money(p.cheapest)}.`,
@@ -96,6 +100,10 @@ const TEXT = {
     fromWeb: "ინტერნეტიდან (გადაუმოწმებელი)",
     footer: "ფასები მაღაზიების გვერდებიდანაა; თითოეულთან წერია, როდის შემოწმდა. ყიდვამდე გადაამოწმეთ მაღაზიის საიტზე.",
     products: (n) => `${n} პროდუქტი`,
+    showing: (a, b, n) => `ნაჩვენებია ${a}–${b}, სულ ${number(n)}`,
+    topShowing: (n, a, b) => `საუკეთესო ${number(n)} შედეგი, ნაჩვენებია ${a}–${b}`,
+    pagesLabel: "გვერდები", firstPage: "პირველი გვერდი", prevPage: "წინა გვერდი", nextPage: "შემდეგი გვერდი",
+    lastPage: "ბოლო გვერდი", pageN: (n) => `გვერდი ${n}`, pageOf: (p, n) => `გვერდი ${p}, სულ ${n}`,
     searching: "ძიება…",
     didYouMean: "ხომ არ გულისხმობდით",
     over_budget: (p) => `${money(p.max)}-მდე ვერაფერი მოიძებნა. ყველაზე იაფი შესაბამისი პროდუქტი ${money(p.cheapest)}-დან იწყება.`,
@@ -195,6 +203,7 @@ let meta = null;          // /api/meta: categories, stores, examples
 let last = null;          // the last /api/search answer (re-rendered on a language switch)
 let lastWeb = null;       // the last web event (re-rendered on a language switch)
 let stream = null;        // the open EventSource, closed when a new search starts
+let page = 1;             // the results page shown (1-based); kept in the URL as ?page=N
 let aiTimer = null;       // interval updating "Writing… 12 s"
 let aiRefs = [];          // card ids in the order the AI numbered them ([1] = aiRefs[0])
 let aiText = "";          // the AI's answer
@@ -205,6 +214,9 @@ let aiRunning = false;    // between ai_start and the answer (or an error)
 const $ = (id) => document.getElementById(id);
 const t = (key) => TEXT[lang][key];
 const locale = () => (lang === "ka" ? "ka-GE" : "en-GB");
+
+/** A count as "2,832" (or the Georgian number format). */
+function number(value) { return new Intl.NumberFormat(locale()).format(value); }
 
 /** A price as "1,599 ₾" (or the Georgian number format); "?" when unknown. */
 function money(value) {
@@ -286,6 +298,7 @@ function currentParams() {
   if ($("max-price").value) params.set("max_price", $("max-price").value);
   if (!$("in-stock").checked) params.set("in_stock", "false");
   if ($("sort").value !== "relevance") params.set("sort", $("sort").value);
+  if (page > 1) params.set("page", String(page));  // page 1 is the default: no parameter
   return params;
 }
 
@@ -310,16 +323,23 @@ function updateSortOptions() {
   }
 }
 
-/** Run a search: catalog results now, then the stream for web results and the AI pick. */
-async function search() {
+/** Run a search: catalog results now, then (page 1 only) the stream with the AI agent.
+
+    to: the page to show; every new query, filter or sort starts at page 1 (the default).
+    push: a page link was clicked, so the browser's back button should return here.
+    fromHistory: back/forward restored this URL already; don't write a new entry. */
+async function search({ to = 1, push = false, fromHistory = false } = {}) {
+  const pageChanged = to !== page;
+  page = to;
   updateSortOptions();
   const params = currentParams();
-  history.replaceState(null, "", params.toString() ? `?${params}` : location.pathname);
+  const url = params.toString() ? `?${params}` : location.pathname;
+  if (!fromHistory) history[push ? "pushState" : "replaceState"](null, "", url);
   updateFilterCount();
   if (stream) { stream.close(); stream = null; }   // also stops the model on the server
   resetAi(); resetWeb();
-  if (!params.has("q") && ![...params.keys()].some((k) => k !== "sort")) {
-    last = null; $("cards").replaceChildren(); $("empty").hidden = true;
+  if (!params.has("q") && ![...params.keys()].some((k) => k !== "sort" && k !== "page")) {
+    last = null; $("cards").replaceChildren(); $("empty").hidden = true; $("pager").hidden = true;
     $("result-count").textContent = ""; $("message").hidden = true; $("did-you-mean").hidden = true;
     return;
   }
@@ -338,8 +358,14 @@ async function search() {
   } finally {
     $("results").removeAttribute("aria-busy");
   }
+  if (last.page !== page) {
+    // A page past the end shows the last page; the address bar says so too.
+    page = last.page;
+    history.replaceState(null, "", `?${currentParams()}`);
+  }
   renderResults(last);
-  openStream(params);
+  if ((push || fromHistory) && pageChanged) $("results").scrollIntoView({ block: "start" });
+  if (page === 1) openStream(params);  // the AI pick and web results belong to page 1
 }
 
 /** A new search from the search box or an example chip: start fresh. The category goes
@@ -362,7 +388,11 @@ function showMessage(text, error = false) {
 function renderResults(data) {
   const kind = data.kind;
   const cards = data.cards;
-  $("result-count").textContent = cards.length ? t("products")(cards.length) : "";
+  // "Showing 25–48 of 2,832", or "Top 240 matches, …" when the ranking stopped there.
+  const first = (data.page - 1) * data.page_size + 1, lastShown = first + cards.length - 1;
+  $("result-count").textContent = !cards.length ? ""
+    : data.top ? t("topShowing")(data.total, first, lastShown) : t("showing")(first, lastShown, data.total);
+  renderPager(data);
 
   // Did you mean: a button that searches for the corrected text.
   const dym = $("did-you-mean");
@@ -384,6 +414,72 @@ function renderResults(data) {
   $("cards").replaceChildren(...cards.map(renderCard));
   renderEmpty(kind === "none" ? data.query : null, kind === "none");
   markAiPick();
+}
+
+// ===== Pages =====
+/** The page links under the results: « ‹ 1 2 3 4 … 118 › », or "‹ 3 / 118 ›" on a phone
+    (CSS shows one or the other). Links carry the full URL, so opening one in a new tab
+    works; a plain click loads the page here and adds a history entry. */
+function renderPager(data) {
+  const nav = $("pager");
+  nav.hidden = data.pages <= 1;
+  if (nav.hidden) return;
+  nav.setAttribute("aria-label", t("pagesLabel"));
+  const current = data.page, pages = data.pages;
+
+  /** A link to page n (or the current page, which is not a link). */
+  const link = (n, text, label) => {
+    if (n === current && text === String(n)) {
+      const here = el("span", "page-link current", text);
+      here.setAttribute("aria-current", "page");
+      here.setAttribute("aria-label", t("pageN")(n));
+      return here;
+    }
+    const a = el("a", "page-link", text);
+    const params = currentParams();
+    if (n > 1) params.set("page", String(n)); else params.delete("page");
+    a.href = `?${params}`;
+    a.setAttribute("aria-label", label || t("pageN")(n));
+    a.addEventListener("click", (e) => { e.preventDefault(); search({ to: n, push: true }); });
+    return a;
+  };
+  const item = (node) => { const li = el("li"); li.append(node); return li; };
+
+  // Numbers: the first and last always, two either side of the current one, "…" between.
+  const numbers = new Set([1, pages]);
+  for (let n = current - 2; n <= current + 2; n++) if (n >= 1 && n <= pages) numbers.add(n);
+  const full = [];
+  if (current > 1) full.push(item(link(1, "«", t("firstPage"))), item(link(current - 1, "‹", t("prevPage"))));
+  let previous = 0;
+  for (const n of [...numbers].sort((a, b) => a - b)) {
+    if (n > previous + 1) full.push(item(el("span", "page-gap", "…")));
+    full.push(item(link(n, String(n))));
+    previous = n;
+  }
+  if (current < pages) full.push(item(link(current + 1, "›", t("nextPage"))), item(link(pages, "»", t("lastPage"))));
+  $("pager-full").replaceChildren(...full);
+
+  // Phone: previous, "3 / 118", next.
+  const compact = [];
+  if (current > 1) compact.push(link(current - 1, "‹", t("prevPage")));
+  const where = el("span", "page-where", `${current} / ${pages}`);
+  where.setAttribute("aria-label", t("pageOf")(current, pages));
+  compact.push(where);
+  if (current < pages) compact.push(link(current + 1, "›", t("nextPage")));
+  $("pager-compact").replaceChildren(...compact);
+}
+
+/** Fill the search form from the address bar (first load, and back/forward). */
+function formFromUrl(params) {
+  $("q").value = params.get("q") || "";
+  $("min-price").value = params.get("min_price") || "";
+  $("max-price").value = params.get("max_price") || "";
+  $("in-stock").checked = params.get("in_stock") !== "false";
+  $("sort").value = ["price", "stores"].includes(params.get("sort")) ? params.get("sort")
+    : params.get("q") ? "relevance" : "stores";
+  page = Math.max(1, parseInt(params.get("page"), 10) || 1);
+  if (meta) renderFilterOptions();  // category and stores from the URL
+  updateSortOptions();
 }
 
 /** The empty state: what to try next, plus category chips to browse. */
@@ -653,13 +749,7 @@ async function init() {
 
   // Fill the form from the address bar (a reload or a shared link repeats the search).
   const params = new URLSearchParams(location.search);
-  $("q").value = params.get("q") || "";
-  $("min-price").value = params.get("min_price") || "";
-  $("max-price").value = params.get("max_price") || "";
-  $("in-stock").checked = params.get("in_stock") !== "false";
-  $("sort").value = ["price", "stores"].includes(params.get("sort")) ? params.get("sort")
-    : params.get("q") ? "relevance" : "stores";
-  updateSortOptions();
+  formFromUrl(params);
 
   try {
     meta = await (await fetch("/api/meta")).json();
@@ -701,7 +791,16 @@ async function init() {
   });
   $("suggest-form").addEventListener("submit", suggestStore);
 
-  if (params.toString()) search();
+  // Back/forward: show the page that URL describes, without adding a new history entry.
+  window.addEventListener("popstate", () => {
+    const now = new URLSearchParams(location.search);
+    const to = Math.max(1, parseInt(now.get("page"), 10) || 1);
+    formFromUrl(now);
+    page = 0;  // so search() sees a page change and scrolls to the results
+    search({ to, fromHistory: true });
+  });
+
+  if (params.toString()) search({ to: page, fromHistory: true });
 }
 
 document.addEventListener("DOMContentLoaded", init);

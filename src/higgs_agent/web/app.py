@@ -32,6 +32,7 @@ import re
 import sqlite3
 import time
 from collections.abc import AsyncIterator, Callable
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -58,14 +59,17 @@ from higgs_agent.config import (
 )
 from higgs_agent.scrapers.http import Page, PoliteClient
 from higgs_agent.search.hybrid import HybridResult, VectorSearch, hybrid_search
-from higgs_agent.search.keyword import Filters, filter_sql
+from higgs_agent.search.keyword import Filters, filter_sql, parse_request
 from higgs_agent.search.web import WebSearchUnavailable, search_web
 from higgs_agent.web.timings import PickTimes
 
 log = logging.getLogger(__name__)
 
 STATIC_DIR = Path(__file__).parent / "static"
-RESULT_LIMIT = 24  # products per search (grouped into fewer cards when stores share them)
+RESULT_LIMIT = 24  # cards per page
+SEARCH_TOP = 240  # hits a text search ranks (10 pages); a search that fills them says "Top N"
+CACHE_SECONDS = 600  # a ranked list is reused this long, so pages 2, 3, ... slice the same list
+CACHE_SIZE = 32  # ranked lists kept (one per query + filters + sort)
 
 # Example chips under the search box. Each one must return good results (they are also
 # in eval/queries.yaml as type "chip", so `higgs eval` checks them).
@@ -89,30 +93,83 @@ _DOMAIN = re.compile(r"^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$")
 
 
 # ===== Browsing without a query =====
-def browse_most_stores(
-    conn: sqlite3.Connection, filters: Filters, limit: int
-) -> list[tuple[Product, list[str]]]:
-    """Products within the filters, those sold by the most stores first (no query).
+def browse_page(
+    conn: sqlite3.Connection, filters: Filters, sort: str, page: int, size: int
+) -> tuple[list[Card], int, int]:
+    """One page of cards for a search without words (only filters, maybe a budget).
 
-    The store count is per cross-store group (catalog/grouping.py MATCH_KEY_SQL); a
-    product in no group counts as one store. Then in stock first, then cheapest. Read-only.
+    Paged in SQL, one card per product group (catalog/grouping.py MATCH_KEY_SQL): a group
+    is listed when any of its listings meets the filters, and its card then shows every
+    store. Orders: "price" (cheapest in-stock listing first) or "stores" (sold by the
+    most stores first, then in stock, then cheapest). Every order ends with the group key,
+    so no card repeats or disappears between pages. A page past the end gives the last.
+    Returns (cards, total cards, the page actually shown). Read-only.
     """
     where, args = filter_sql(filters)
-    # keyed: every searchable product with its group key; counts: stores per group.
+    # keyed: every searchable listing with its group key; counts: stores per group;
+    # matching: the groups with a listing that meets the filters, with their sort values.
+    ctes = f"""WITH keyed AS (
+            SELECT p.id, p.store, {MATCH_KEY_SQL} AS k FROM products p
+            LEFT JOIN product_groups g ON g.product_id = p.id
+            WHERE p.category != 'out_of_scope'),
+        counts AS (SELECT k, COUNT(DISTINCT store) AS n FROM keyed GROUP BY k),
+        matching AS (
+            SELECT keyed.k, MIN(p.id) AS first_id,
+                   MIN(CASE WHEN p.in_stock IS NOT 0 THEN p.price_gel END) AS best,
+                   MAX(p.in_stock IS NOT 0) AS available
+            FROM products p JOIN keyed ON keyed.id = p.id
+            WHERE {where} GROUP BY keyed.k)"""
+    total = conn.execute(f"{ctes} SELECT COUNT(*) FROM matching", args).fetchone()[0]
+    pages = max(1, -(-total // size))  # ceiling division
+    page = min(max(page, 1), pages)
+    order = (
+        "best IS NULL, best, matching.k"
+        if sort == "price"
+        else "counts.n DESC, available DESC, best IS NULL, best, matching.k"
+    )
     rows = conn.execute(
-        f"""WITH keyed AS (
-                SELECT p.id, p.store, {MATCH_KEY_SQL} AS k FROM products p
-                LEFT JOIN product_groups g ON g.product_id = p.id
-                WHERE p.category != 'out_of_scope'),
-            counts AS (SELECT k, COUNT(DISTINCT store) AS n FROM keyed GROUP BY k)
-            SELECT p.* FROM products p
-            JOIN keyed ON keyed.id = p.id JOIN counts ON counts.k = keyed.k
-            WHERE {where}
-            ORDER BY counts.n DESC, p.in_stock IS 0, p.price_gel IS NULL, p.price_gel
-            LIMIT ?""",
-        [*args, limit],
+        f"""{ctes} SELECT p.* FROM matching JOIN counts ON counts.k = matching.k
+            JOIN products p ON p.id = matching.first_id
+            ORDER BY {order} LIMIT ? OFFSET ?""",
+        [*args, size, (page - 1) * size],
     ).fetchall()
-    return [(db.row_to_product(r), ["filters"]) for r in rows]
+    # One listing per group: group_products adds the other stores' offers to its card.
+    cards = group_products(conn, [(db.row_to_product(r), ["filters"]) for r in rows])
+    return cards, total, page
+
+
+def sort_cards(cards: list[Card], sort: str) -> list[Card]:
+    """Cards in the chosen order; "relevance" keeps the ranking. The card id is the last
+    tie-breaker, so equal prices always come in the same order."""
+    if sort == "price":
+        return sorted(
+            cards, key=lambda c: (c.best.price_gel is None, c.best.price_gel or 0.0, c.id)
+        )
+    if sort == "stores":
+        # Most distinct stores first, then in stock, then cheapest.
+        return sorted(
+            cards,
+            key=lambda c: (
+                -len({o.store for o in c.offers}),
+                c.best.in_stock is False,
+                c.best.price_gel is None,
+                c.best.price_gel or 0.0,
+                c.id,
+            ),
+        )
+    return cards
+
+
+@dataclass
+class ResultPage:
+    """One page of a search, as the page shows it."""
+
+    result: HybridResult
+    cards: list[Card]  # this page's cards
+    total: int  # cards in the whole search; with `top`, only the top-ranked ones
+    top: bool  # True: the ranking stopped at SEARCH_TOP hits, so `total` isn't everything
+    page: int  # the page shown (a page past the end becomes the last one)
+    pages: int
 
 
 # ===== JSON for the page =====
@@ -205,28 +262,47 @@ def create_app(
             in_stock_only=in_stock,
         )
 
-    def run_search(q: str, filters: Filters, sort: str) -> tuple[HybridResult, list[Card]]:
-        """Search and group (blocking: runs in a worker thread)."""
+    cache: dict[tuple[str, str, str], tuple[float, HybridResult, list[Card], bool]] = {}
+
+    def ranked(q: str, filters: Filters, sort: str) -> tuple[HybridResult, list[Card], bool]:
+        """A text search's cards, all of them, in the chosen order, plus whether the
+        ranking was cut at SEARCH_TOP. Cached for CACHE_SECONDS: every page of a search
+        slices the same list, even if the meaning-based list timed out on one request.
+        Blocking (SQLite, one embedding call): runs in a worker thread."""
+        key = (q.strip(), repr(filters), sort)
+        hit = cache.get(key)
+        if hit and time.monotonic() - hit[0] < CACHE_SECONDS:
+            return hit[1], hit[2], hit[3]
         conn = connect()
-        result = hybrid_search(conn, q, filters=filters, limit=RESULT_LIMIT, vectors=vectors)
-        hits = [(h.product, h.signals) for h in result.hits]
-        if not q.strip() and sort == "stores":
-            # Browsing without a query: the products most stores carry, not the cheapest 24.
-            hits = browse_most_stores(conn, filters, RESULT_LIMIT * 3)
-        cards = group_products(conn, hits)
-        if sort == "price":
-            cards.sort(key=lambda c: (c.best.price_gel is None, c.best.price_gel or 0.0))
-        elif sort == "stores":
-            # Most distinct stores first, then in stock, then cheapest.
-            cards.sort(
-                key=lambda c: (
-                    -len({o.store for o in c.offers}),
-                    c.best.in_stock is False,
-                    c.best.price_gel is None,
-                    c.best.price_gel or 0.0,
-                )
-            )
-        return result, cards[:RESULT_LIMIT]
+        result = hybrid_search(conn, q, filters=filters, limit=SEARCH_TOP, vectors=vectors)
+        cards = sort_cards(
+            group_products(conn, [(h.product, h.signals) for h in result.hits]), sort
+        )
+        capped = len(result.hits) >= SEARCH_TOP
+        if len(cache) >= CACHE_SIZE:  # drop the oldest entry
+            cache.pop(min(cache, key=lambda k: cache[k][0]))
+        cache[key] = (time.monotonic(), result, cards, capped)
+        return result, cards, capped
+
+    def search_page(q: str, filters: Filters, sort: str, page: int = 1) -> ResultPage:
+        """One page of results: a ranked text search, or browsing when the request has no
+        words (empty, or only a budget). Blocking: runs in a worker thread."""
+        parsed = parse_request(q)
+        if not parsed.keywords and not parsed.part_numbers:
+            # Browse: the filters (plus a budget from the request), paged in SQL.
+            browse_filters = replace(filters)
+            if parsed.max_price is not None and browse_filters.max_price is None:
+                browse_filters.max_price = parsed.max_price
+            order = "price" if sort == "price" else "stores"  # nothing to be relevant to
+            cards, total, page = browse_page(connect(), browse_filters, order, page, RESULT_LIMIT)
+            note = f"Catalog: {total} product(s) in the chosen filters"
+            result = HybridResult("match" if total else "none", [], note, parsed)
+            return ResultPage(result, cards, total, False, page, max(1, -(-total // RESULT_LIMIT)))
+        result, cards, capped = ranked(q, filters, sort)
+        pages = max(1, -(-len(cards) // RESULT_LIMIT))  # ceiling division
+        page = min(max(page, 1), pages)
+        shown = cards[(page - 1) * RESULT_LIMIT : page * RESULT_LIMIT]
+        return ResultPage(result, shown, len(cards), capped, page, pages)
 
     # ----- The page -----
     @app.get("/", include_in_schema=False)
@@ -237,18 +313,25 @@ def create_app(
     # ----- Filter options -----
     @app.get("/api/meta")
     def meta() -> dict[str, Any]:
-        """Categories (with subcategory counts) and stores for the filter panel, plus the
-        example chips. Out-of-scope products are not counted."""
+        """Categories and stores for the filter panel, plus the example chips.
+
+        A category's count is the number of cards browsing it shows by default: product
+        groups (one per product, however many stores sell it) with a listing that isn't
+        out of stock. So "PC components 2,600" matches "Showing 1-24 of 2,600". Out-of-scope
+        products are not counted.
+        """
         conn = connect()
-        counts: dict[str, dict[str, int]] = {}
-        for row in conn.execute(
-            "SELECT category, COALESCE(subcategory, ''), COUNT(*) FROM products "
-            "WHERE category != ? GROUP BY 1, 2",
-            (OUT_OF_SCOPE_CATEGORY,),
-        ):
-            counts.setdefault(row[0], {})[row[1]] = row[2]
+        counts = dict(
+            conn.execute(
+                f"""SELECT p.category, COUNT(DISTINCT {MATCH_KEY_SQL}) FROM products p
+                    LEFT JOIN product_groups g ON g.product_id = p.id
+                    WHERE p.category != ? AND (p.in_stock IS NULL OR p.in_stock = 1)
+                    GROUP BY p.category""",
+                (OUT_OF_SCOPE_CATEGORY,),
+            ).fetchall()
+        )
         categories = [
-            {"key": cat, "count": sum(counts[cat].values())}
+            {"key": cat, "count": counts[cat]}
             for cat in TAXONOMY
             if cat in counts and cat != OUT_OF_SCOPE_CATEGORY
         ]
@@ -278,20 +361,28 @@ def create_app(
         max_price: float | None = None,
         in_stock: bool = True,
         sort: Literal["relevance", "price", "stores"] = "relevance",
+        page: int = 1,
     ) -> dict[str, Any]:
-        """Catalog results for the page, grouped into cards. The search itself blocks
+        """One page of catalog results, grouped into cards, with the totals the page
+        needs for "Showing 25-48 of 2,832" and the page links. The search itself blocks
         (SQLite, one embedding call), so it runs in a worker thread."""
         filters = filters_from(category, store, min_price, max_price, in_stock)
-        result, cards = await run_in_threadpool(run_search, q, filters, sort)
+        found = await run_in_threadpool(search_page, q, filters, sort, page)
+        result = found.result
         return {
             "query": q,
             "kind": result.kind,
             "good": result.good,
-            "message": message_json(result, len(cards)),
+            "message": message_json(result, len(found.cards)),
             "did_you_mean": result.did_you_mean,
             "relaxed": result.relaxed,
             "budget": result.parsed.max_price,
-            "cards": [card_json(c) for c in cards],
+            "cards": [card_json(c) for c in found.cards],
+            "page": found.page,
+            "pages": found.pages,
+            "page_size": RESULT_LIMIT,
+            "total": found.total,
+            "top": found.top,  # total counts only the top-ranked matches
         }
 
     # ----- Web results and the AI pick, streamed -----
@@ -322,7 +413,7 @@ def create_app(
         web search, and a polite client for live price checks (agent/tools.py)."""
         client = PoliteClient(max_retries=1, timeout=CHECK_TIMEOUT_S)
         return Toolbox(
-            search=lambda query, f: run_search(query, f, "relevance"),
+            search=lambda query, f: ranked(query, f, "relevance")[:2],
             web_search=lambda query: web_search(query, conn=connect()),
             fetch_page=fetch_page or (lambda url: client.fetch(url, use_cache=False)),
             base_filters=filters,
@@ -368,7 +459,7 @@ def create_app(
         the AI is off or failed, so the agent isn't there to decide."""
         if not q.strip() or not web_enabled:
             return
-        result, _cards = await run_in_threadpool(run_search, q, filters, sort)
+        result, _cards, _capped = await run_in_threadpool(ranked, q, filters, sort)
         if result.good:
             return
         yield _event("web_start", {})

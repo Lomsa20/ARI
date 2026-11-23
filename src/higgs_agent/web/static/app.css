@@ -211,6 +211,22 @@ h1, h2, h3, p { margin: 0; }
 
 /* ===== Cards ===== */
 .cards { display: flex; flex-direction: column; gap: 12px; margin-top: 14px; }
+
+/* ===== Page links ===== */
+.pager { margin-top: 20px; }
+.pager-full { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; list-style: none; margin: 0; padding: 0; }
+/* 44px squares: big enough to tap. The current page is filled, the others outlined. */
+.page-link {
+  display: inline-flex; align-items: center; justify-content: center; min-width: 44px; height: 44px;
+  padding: 0 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface);
+  color: var(--accent); font-weight: 600; text-decoration: none;
+}
+.page-link:hover { border-color: var(--accent); }
+.page-link.current { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.page-gap { display: inline-flex; align-items: center; height: 44px; padding: 0 4px; color: var(--muted); }
+.pager-compact { display: none; align-items: center; justify-content: center; gap: 16px; }
+.page-where { font-weight: 600; }
+.pager[hidden] { display: none; }
 .card {
   background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
   padding: 14px 16px; scroll-margin-top: 16px;
@@ -265,6 +281,8 @@ h1, h2, h3, p { margin: 0; }
 /* ===== Phones ===== */
 @media (max-width: 720px) {
   .title { font-size: 22px; }
+  .pager-full { display: none; }  /* phones get "‹ 3 / 118 ›" */
+  .pager-compact { display: flex; }
   .chips { align-items: flex-start; }
   /* Scroll sideways; a thin scrollbar in the header's colors instead of the white default. */
   .chip-list {
