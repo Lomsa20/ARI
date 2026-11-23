@@ -24,7 +24,7 @@ for unit in higgs-nightly.service higgs-nightly.timer higgs-discover.service hig
 done
 systemctl --user daemon-reload
 systemctl --user enable --now higgs-nightly.timer higgs-discover.timer
-systemctl --user list-timers 'higgs-*'
+systemctl --user list-timers 'higgs-*' --no-pager  # print, don't wait in a pager
 echo
 echo "Installed. User timers run while you are logged in; to run them when logged out too:"
 echo "  loginctl enable-linger $USER"
