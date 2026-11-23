@@ -68,6 +68,7 @@ class Listing:
     key: str  # strict group_key (or the id when empty)
     price: float | None
     codes: set[str]  # strong model codes
+    condition: str = "new"  # new / used / refurbished / open_box (unstated = new)
 
 
 @dataclass
@@ -118,6 +119,8 @@ def compatible(a: Listing, b: Listing) -> bool:
     """True if nothing contradicts two listings that share a model code (module docstring)."""
     if a.store == b.store or a.category != b.category or a.category == "computers":
         return False
+    if a.condition != b.condition:  # a used card is never the same offer as a new one
+        return False
     # Brands: equal, or the known one appears in the other listing's name.
     if a.brand and b.brand and a.brand != b.brand:
         return False
@@ -134,8 +137,8 @@ def compatible(a: Listing, b: Listing) -> bool:
 def _load(conn: sqlite3.Connection) -> list[Listing]:
     """Every searchable scraped product as a Listing. Read-only."""
     rows = conn.execute(
-        "SELECT id, store, name, brand, category, part_numbers_normalized, group_key, price_gel "
-        "FROM products WHERE category != ? AND source != 'web'",
+        "SELECT id, store, name, brand, category, part_numbers_normalized, group_key, price_gel, "
+        "condition FROM products WHERE category != ? AND source != 'web'",
         (OUT_OF_SCOPE_CATEGORY,),
     ).fetchall()
     return [
@@ -148,6 +151,7 @@ def _load(conn: sqlite3.Connection) -> list[Listing]:
             key=r[6] or r[0],
             price=r[7],
             codes=model_codes(r[2], json.loads(r[5])),
+            condition=r[8] or "new",
         )
         for r in rows
     ]

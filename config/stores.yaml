@@ -35,9 +35,34 @@ stores:
     delay: 5 # robots.txt asks for Crawl-delay 5, but the line is malformed so no parser reads it
   - domain: zoommer.ge
   - domain: itworks.ge
+    # No JSON-LD at all: read with CSS selectors (scrapers/selectors.py, no LLM).
+    product_url_pattern: "/view/[A-Za-z]+/\\d+" # products are /view/<type>/<id>; the rest are listings
+    extract:
+      name: "h1"
+      name_strip: "^[^:]{1,40}:\\s*" # "ვიდეობარათი: MSI RTX 5060" -> "MSI RTX 5060"
+      price: "#current-price .amount"
+      old_price: "#old-price .amount"
+      in_stock: "#stock-by-branches-container .in-stock" # a ✓ in at least one branch
+      out_of_stock: "#stock-by-branches-container .out-of-stock"
+      condition: "#product-condition span" # ახალი (new) / მეორადი (used)
+      sku: "#product-code span"
+      image: "a.fancybox.shown img@src"
+      breadcrumbs: ".breadcrumb a"
   - domain: gstore.ge
   - domain: luckystore.ge
   - domain: pclion.ge
+    # OpenCart without JSON-LD: CSS selectors (scrapers/selectors.py, no LLM).
+    extract:
+      name: "h1.product-title"
+      price: "#product .autocalc-product-price@data-value" # "2500.0000"
+      old_price: "#product .price--old"
+      in_stock: "#button-cart"
+      out_of_stock: "#button-outstock" # the disabled "sold out" button
+      condition: "table.product-specs tr:contains('მდგომარეობა') td.spec-value" # e.g. გახსნილი ყუთი (open box)
+      brand: "table.product-specs tr:contains('ბრენდი') td.spec-value"
+      sku: "#product input[name=product_id]@value"
+      image: "[data-fancybox=gallery]@data-src" # the 1400 px gallery image
+      breadcrumbs: ".breadcrumb a"
   - domain: breezy.ge
   - domain: veli.store
     mixed: true # general store: keep only products in our tech categories

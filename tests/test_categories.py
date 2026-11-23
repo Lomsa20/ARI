@@ -5,6 +5,7 @@ import pytest
 from higgs_agent.catalog.categories import (
     TAXONOMY,
     check_category_target,
+    classify,
     keep_product,
     map_category,
     url_out_of_scope,
@@ -267,3 +268,16 @@ def test_store_sections_of_complete_computers(breadcrumbs, name):
     """pcshop.ge's "PCShop Desktops" and gamers.ge's AIO / office / gaming computer
     sections file their products as computers, whatever chip the name mentions."""
     assert map_category(breadcrumbs, name=name) == ("computers", "desktop")
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("ქეისის ქულერები - Case Fans", ("pc_components", "cooling")),  # itworks.ge section
+        ("კომპიუტერის ქეისი", ("pc_components", "case")),
+        ("iPhone 15 ქეისი", ("phones_and_accessories", "phone_case")),
+    ],
+)
+def test_georgian_case_word_is_not_always_a_phone_case(text, expected):
+    """ქეის ("case") names phone cases, but also PC cases and case coolers."""
+    assert classify(text) == expected

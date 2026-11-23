@@ -14,6 +14,7 @@ from higgs_agent.scrapers.jsonld import (
     parse_html,
     spec_table,
 )
+from higgs_agent.scrapers.selectors import extract_product
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -130,12 +131,13 @@ CASES = sorted(FIXTURES.glob("*/product*.html.gz"))
 
 @pytest.mark.parametrize("path", CASES, ids=[f"{p.parent.name}/{p.name}" for p in CASES])
 def test_real_store_pages(path: Path):
-    """Regression test: every store that worked once must keep yielding a GEL product."""
+    """Regression test: every store that worked once must keep yielding a GEL product,
+    from its JSON-LD or (itworks.ge, pclion.ge) its CSS selectors in config/stores.yaml."""
     url = path.with_name(path.name.replace(".html.gz", ".url")).read_text().strip()
-    draft = extract_jsonld(gzip.decompress(path.read_bytes()).decode("utf-8"), url)
-    assert draft is not None, f"no JSON-LD product in {path}"
+    draft, source = extract_product(gzip.decompress(path.read_bytes()).decode("utf-8"), url)
+    assert draft is not None, f"no product data in {path}"
     product = build_product(
-        draft, url=url, store=path.parent.name, source="jsonld", category="other", subcategory=None
+        draft, url=url, store=path.parent.name, source=source, category="other", subcategory=None
     )
     assert product is not None and product.price_gel and product.price_gel > 0
     assert len(product.name) > 3
@@ -193,3 +195,13 @@ def test_embedded_objects_are_only_a_fallback():
         body=script,
     )
     assert extract_jsonld(html, "https://x.ge/p").name == "Right"
+
+
+def test_og_image_when_the_jsonld_has_none():
+    """megatechnica.ge's JSON-LD has "image": null; the page's og:image is the photo."""
+    html = page(
+        '{"@type": "Product", "name": "Honor X7d", "image": null, "offers": {"price": "499", "priceCurrency": "GEL"}}'
+    )
+    html = html.replace("<head>", '<head><meta property="og:image" content="/storage/x.jpg">')
+    draft = extract_jsonld(html, "https://www.megatechnica.ge/en/product/8143")
+    assert draft.image_url == "https://www.megatechnica.ge/storage/x.jpg"

@@ -224,6 +224,28 @@ def canonical_url(url: str) -> str:
 
 
 # ===== Cross-store grouping =====
+# Condition words as stores write them (schema.org itemCondition values, English, Georgian),
+# checked in this order: "like new" and "გახსნილი ყუთი" (open box) are not new.
+_CONDITIONS: list[tuple[str, str]] = [
+    (r"refurbish|renewed|აღდგენილ|რეფერბიშ", "refurbished"),
+    (r"open.?box|გახსნილი", "open_box"),
+    (r"used|damaged|pre.?owned|second.?hand|like new|მეორად", "used"),
+    (r"\bnew|ახალი", "new"),
+]
+
+
+def normalize_condition(raw: str | None) -> str | None:
+    """A stated condition as new / used / refurbished / open_box; None if not stated.
+
+    "https://schema.org/UsedCondition" -> used, "ახალი" -> new, "გახსნილი ყუთი" -> open_box.
+    """
+    text = (raw or "").lower()
+    for pattern, condition in _CONDITIONS:
+        if re.search(pattern, text):
+            return condition
+    return None
+
+
 def group_key(brand: str | None, manufacturer_codes: list[str], name: str) -> str:
     """Key shared by listings of the same product in different stores.
 
@@ -320,6 +342,12 @@ def build_product(
     # Part numbers: manufacturer codes, then the store SKU, then codes found in the name.
     shown = [*manufacturer_codes, clean_text(draft.sku or "")] + part_numbers_in_text(name)
     part_numbers = list(dict.fromkeys(c for c in shown if c))
+    # A used, refurbished or open-box item is never the same offer as a new one: its own
+    # group key keeps it out of the new product's price comparison.
+    condition = normalize_condition(draft.condition)
+    key = group_key(brand, manufacturer_codes, name)
+    if condition not in (None, "new"):
+        key = f"{key}|{condition}"
     return Product(
         store=store,
         url=canonical_url(url),
@@ -336,5 +364,6 @@ def build_product(
         description=description,
         image_url=draft.image_url,
         source=source,
-        group_key=group_key(brand, manufacturer_codes, name),
+        group_key=key,
+        condition=condition,
     )

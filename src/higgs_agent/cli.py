@@ -6,6 +6,9 @@ Commands so far (more arrive with later milestones):
               `stores candidates` lists the discovery queue, `stores approve <domain>` adds one
   discover    find new stores (web search + the web page's box), vet them, add the good ones
   coverage    write docs/coverage.md (products per category per store)
+  audit       write docs/audit.md (our products vs. each store's sitemap, GPUs too)
+  thumbs      download product images as local WebP thumbnails (resumable; nightly)
+  rates       fetch the National Bank of Georgia's USD/EUR rates (budgets in $ or €)
   reclassify  re-run the category rules over the stored catalog
   classify    let an LLM (local qwen3:8b by default) categorize what is left in "other"
   index       build/refresh the trigram and vector (Chroma) search indexes
@@ -48,7 +51,6 @@ from higgs_agent.config import (
 from higgs_agent.find import find as find_products
 from higgs_agent.find import format_table
 from higgs_agent.scrapers.http import PoliteClient, host_of
-from higgs_agent.scrapers.jsonld import extract_jsonld
 from higgs_agent.scrapers.pipeline import run_stores, status_table
 from higgs_agent.scrapers.reclassify import classify_leftovers
 from higgs_agent.scrapers.reclassify import reclassify as reclassify_catalog
@@ -204,6 +206,60 @@ def coverage() -> None:
 
 
 @app.command()
+def audit(verbose: bool = False) -> None:
+    """Compare our catalog with each store's own site (its sitemaps) and write docs/audit.md."""
+    _setup_logging(verbose, quiet_console=True)
+    from higgs_agent.scrapers.audit import audit_table, write_audit
+
+    typer.echo(audit_table(write_audit(db.connect())))
+
+
+@app.command()
+def thumbs(
+    limit: Annotated[
+        int | None, typer.Option(help="At most this many images (default: all)")
+    ] = None,
+    verbose: bool = False,
+) -> None:
+    """Download pending product images and make 160/320 px WebP thumbnails in data/thumbs/.
+
+    Resumable: images already done are skipped; failed ones are retried (up to 3 runs).
+    """
+    _setup_logging(verbose, quiet_console=True)
+    from higgs_agent.catalog.images import fetch_thumbnails, image_stats
+
+    conn = db.connect()
+    started = time.monotonic()
+
+    def progress(done: int, total: int) -> None:
+        """A line every 500 images."""
+        if done % 500 == 0 or done == total:
+            typer.echo(f"  {done}/{total} images ({time.monotonic() - started:.0f} s)")
+
+    counts = fetch_thumbnails(conn, limit=limit, progress=progress)
+    stats = image_stats(conn)
+    typer.echo(f"this run: {counts}")
+    typer.echo(
+        f"products with a picture: {stats['products_with_image']}/{stats['products']}; "
+        f"images ok {stats.get('ok', 0)}, failed {stats.get('failed', 0)}, "
+        f"placeholders {stats.get('placeholder', 0)}; {stats['bytes'] / 1e6:.0f} MB on disk"
+    )
+
+
+@app.command()
+def rates() -> None:
+    """Fetch today's official USD and EUR rates (National Bank of Georgia) into data/rates.json.
+
+    On failure the last good rates stay in use (budgets in $ or € still convert).
+    """
+    from higgs_agent.search.budget import update_rates
+
+    current, fresh = update_rates()
+    state = "updated" if fresh else "fetch failed; still using"
+    typer.echo(f"{state}: 1 USD = {current.usd} GEL, 1 EUR = {current.eur} GEL ({current.date})")
+
+
+@app.command()
 def reclassify(verbose: bool = False) -> None:
     """Re-run the category rules over the stored catalog (no fetching, no LLM calls)."""
     _setup_logging(verbose)
@@ -300,6 +356,50 @@ def eval_command(
     typer.echo(f"\nsaved to {RESULTS_FILE.relative_to(ROOT)}")
 
 
+@app.command(name="eval-budget")
+def eval_budget(
+    semantic: Annotated[
+        bool, typer.Option("--semantic/--no-semantic", help="Use the vector index")
+    ] = True,
+) -> None:
+    """Run eval/budget_queries.yaml through the budget rule; print and save eval/budget_results.md."""
+    import yaml
+
+    from higgs_agent.reports import replace_generated
+    from higgs_agent.search.budget import answer, parse_budget, pick_for_request
+
+    conn = db.connect()
+    rows = [
+        "| Query | Intent | Budget (GEL) | Best within budget | Best value | Answer |",
+        "|---|---|---:|---|---|---|",
+    ]
+    for item in yaml.safe_load((ROOT / "eval" / "budget_queries.yaml").read_text(encoding="utf-8")):
+        q = item["query"]
+        b = parse_budget(q)
+        result = pick_for_request(conn, q, vectors="auto" if semantic else None)
+
+        def cell(p) -> str:
+            """A product as "name, price, store"."""
+            return f"{p.name[:50]}, {p.price_gel:,.0f} ₾, {p.store}" if p else "-"
+
+        best = result.best or result.over if result else None
+        lang = "ka" if any("\u10a0" <= ch <= "\u10ff" for ch in q) else "en"
+        rows.append(
+            f"| {q} | {b.intent} | {b.limit_gel or '-'} | {cell(best)} | "
+            f"{cell(result.value) if result else '-'} | {answer(result, lang) if result else '-'} |"
+        )
+    table = "\n".join(rows)
+    path = ROOT / "eval" / "budget_results.md"
+    replace_generated(
+        path,
+        "<!-- budget-eval:start -->",
+        "<!-- budget-eval:end -->",
+        table,
+        "Budget-aware picking evaluation",
+    )
+    typer.echo(table)
+
+
 @app.command()
 def web(
     port: Annotated[int, typer.Option(help="Port on this computer")] = 8765,
@@ -358,7 +458,24 @@ def ask(
         started = time.monotonic()
         llm = make_local_llm(num_predict=AGENT_MAX_TOKENS)
         async for event in run_agent(request, llm=llm, toolbox=default_toolbox(web_enabled=web)):
-            if event["type"] == "model":
+            if event["type"] == "catalog":  # code's catalog search
+                typer.echo(
+                    f"  catalog: {event['total']} found, {event['good']} good ({event['seconds']:.1f} s)"
+                )
+            elif event["type"] == "live":  # code's live check of the top results
+                live = event["results"]
+                read = sum(x.check.read for x in live)
+                changed = [
+                    f"{x.product.store} {x.product.price_gel:g} -> {x.check.price:g}"
+                    for x in live
+                    if x.changed
+                ]
+                typer.echo(
+                    f"  live prices: {read}/{len(live)} read, changed: {changed or 'none'} ({event['seconds']:.1f} s)"
+                )
+            elif event["type"] == "fallback":
+                typer.echo(f"  fallback to the simple pick: {event['reason']}")
+            elif event["type"] == "model":
                 typer.echo(f"  (model {event['seconds']:.1f} s)")
             elif event["type"] == "tool_start":
                 args = ", ".join(f"{k}={v!r}" for k, v in event["args"].items() if v is not None)
@@ -384,13 +501,16 @@ def ask(
 
 @app.command()
 def fixture(url: str) -> None:
-    """Save a product page under tests/fixtures/<domain>/ as an extraction regression test."""
+    """Save a product page under tests/fixtures/<domain>/ as an extraction regression test
+    (pages read from JSON-LD or with the store's CSS selectors)."""
     domain = host_of(url)
     store = select_stores([domain])[0]
     page = PoliteClient(delay_s=store.delay, cache_dir=RAW_DIR).fetch(url)
-    draft = extract_jsonld(page.text, page.url)
+    from higgs_agent.scrapers.selectors import extract_product  # JSON-LD, else store selectors
+
+    draft, _source = extract_product(page.text, page.url, store)
     if draft is None:
-        raise typer.Exit(f"no usable JSON-LD product at {url}; not saved")
+        raise typer.Exit(f"no product data (JSON-LD or the store's selectors) at {url}; not saved")
     folder = FIXTURES_DIR / store.domain
     folder.mkdir(parents=True, exist_ok=True)
     number = len(list(folder.glob("product*.html.gz"))) + 1

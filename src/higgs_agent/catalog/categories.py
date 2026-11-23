@@ -215,6 +215,19 @@ _RULES: list[tuple[str, str, str | None]] = [
         "phones_and_accessories",
         "screen_protector",
     ),
+    # --- GPU holders and anti-sag supports are case accessories, not graphics cards ---
+    (
+        (
+            r"(?:graphics card|video card|gpu|vga) (?:holder|support|bracket|stand)|anti.?sag|"
+            r"ვიდეობარათის (?:საყრდენ|სადგამ)"
+        ),
+        "pc_components",
+        "case",
+    ),
+    # --- PC cases and their coolers before phone cases: the Georgian stem ქეის ("case")
+    # also names a PC case ("კომპიუტერის ქეისი") and case coolers ("ქეისის ქულერები") ---
+    (r"ქეისის (?:ქულერ|ვენტილატორ)|case fans?\b", "pc_components", "cooling"),
+    (r"კომპიუტერის ქეის|pc case|computer case|tower case|\batx case", "pc_components", "case"),
     (
         (
             r"\bcases?\b.{0,40}\b(?:iphone|ipad|galaxy|redmi|xiaomi|pixel|phone|airpods|"

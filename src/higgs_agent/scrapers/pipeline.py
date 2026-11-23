@@ -5,7 +5,8 @@ Steps for each store (names from the project spec):
                            blocked; a TLS/DNS/connection failure marks it unreachable.
   2. discover              product URLs from sitemaps, or a crawl (discover.py)
   3. fetch                 download each page politely (http.py), cached in data/raw
-  4. extract_jsonld        schema.org Product data (jsonld.py)
+  4. extract_jsonld        schema.org Product data (jsonld.py); stores without it: their
+                           CSS selectors from config/stores.yaml (selectors.py)
   5. extract_llm_fallback  pages without usable JSON-LD go to the LLM (llm_extract.py),
                            capped per store and cached
   6. normalize             prices, part numbers, URL, category (keyword rules, then the
@@ -61,12 +62,13 @@ from higgs_agent.scrapers.http import (
     RobotsDisallowed,
     UnreachableError,
 )
-from higgs_agent.scrapers.jsonld import extract_jsonld, looks_like_product_page
+from higgs_agent.scrapers.jsonld import looks_like_product_page
 from higgs_agent.scrapers.llm_extract import (
     cached_categories,
     classify_products,
     extract_with_llm,
 )
+from higgs_agent.scrapers.selectors import extract_product
 
 log = logging.getLogger(__name__)
 
@@ -85,7 +87,8 @@ class RunStats:
     """Counters for one store run; they end up in the docs/stores.md notes."""
 
     fetched: int = 0  # product pages downloaded (or read from the cache)
-    jsonld: int = 0  # ...with usable JSON-LD
+    jsonld: int = 0  # ...with usable JSON-LD, or read with the store's CSS selectors
+    html: int = 0  # ...of those, read with the CSS selectors (scrapers/selectors.py)
     llm: int = 0  # ...extracted by the LLM fallback
     llm_calls: int = 0  # real LLM calls (cache hits are free and not counted)
     llm_skipped: int = 0  # pages that needed the LLM but it was off or over budget
@@ -237,11 +240,13 @@ def _scrape_pages(
         errors_in_a_row = 0
         stats.fetched += 1
 
-        # ----- Step 4: JSON-LD -----
-        source = "jsonld"
-        draft = extract_jsonld(page.text, page.url, title_name=store.title_name)
+        # ----- Step 4: JSON-LD, else the store's CSS selectors (config `extract:`) -----
+        draft, source = extract_product(page.text, page.url, store)
         if draft:
+            # Selector pages count as structured data: they need no LLM and the status
+            # ("works" at 50%) should say so.
             stats.jsonld += 1
+            stats.html += source == "html"
         else:
             # ----- Step 5: LLM fallback (only if allowed and within budget) -----
             if llm is None or stats.llm_calls >= llm_budget:
@@ -351,6 +356,8 @@ def _is_auth_error(error: Exception) -> bool:
 def _notes(stats: RunStats, discovery_notes: list[str]) -> str:
     """Short human-readable summary for the docs/stores.md notes column."""
     parts = []
+    if stats.html:
+        parts.append(f"{stats.html} pages read with CSS selectors")
     if stats.llm:
         parts.append(f"{stats.llm} pages via LLM")
     if stats.llm_skipped:

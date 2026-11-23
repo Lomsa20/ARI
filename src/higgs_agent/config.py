@@ -142,6 +142,36 @@ def make_chat_model() -> BaseChatModel:
 
 
 # ===== Store list (config/stores.yaml) =====
+class ExtractRules(BaseModel):
+    """CSS selectors that read a product from a store's HTML (scrapers/selectors.py).
+
+    For stores without schema.org JSON-LD (itworks.ge, pclion.ge): free, fast and the same
+    every night, unlike the LLM fallback. Each value is a CSS selector; the first matching
+    element's text counts, or with "selector@attr" its attribute (e.g.
+    "#product [data-value]@data-value"). Only `name` and `price` are required.
+    """
+
+    name: str = Field(description="Selector of the product name, e.g. 'h1'")
+    name_strip: str | None = Field(
+        None, description="Regex removed from the name, e.g. a category prefix '^[^:]{1,40}:\\s*'"
+    )
+    price: str = Field(description="Selector of the current price (text or @attribute)")
+    old_price: str | None = Field(None, description="Selector of the crossed-out price")
+    currency: str = Field("GEL", description="Currency of the prices (stores here show ₾)")
+    in_stock: str | None = Field(None, description="Selector present only when in stock")
+    out_of_stock: str | None = Field(
+        None, description="Selector present only when out of stock (checked after in_stock)"
+    )
+    condition: str | None = Field(None, description="Selector of the condition text (new/used)")
+    sku: str | None = Field(None, description="Selector of the store's article code")
+    brand: str | None = Field(None, description="Selector of the brand")
+    image: str | None = Field(None, description="Selector of the main product image (@src/@href)")
+    breadcrumbs: str | None = Field(
+        None, description="Selector of the breadcrumb links (all count)"
+    )
+    description: str | None = Field(None, description="Selector of the description text")
+
+
 class StoreConfig(BaseModel):
     """One entry of config/stores.yaml. Only `domain` is required."""
 
@@ -174,6 +204,9 @@ class StoreConfig(BaseModel):
             "Regex on the page's og:title whose first group is the product name, for "
             "stores whose JSON-LD names are bare codes"
         ),
+    )
+    extract: ExtractRules | None = Field(
+        None, description="CSS selectors for stores without JSON-LD (scrapers/selectors.py)"
     )
     url_categories: dict[str, str] = Field(
         default_factory=dict,

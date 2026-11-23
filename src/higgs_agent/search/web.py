@@ -42,7 +42,7 @@ from higgs_agent.scrapers.http import (
     UnreachableError,
     host_of,
 )
-from higgs_agent.scrapers.jsonld import extract_jsonld
+from higgs_agent.scrapers.selectors import extract_product
 
 log = logging.getLogger(__name__)
 
@@ -142,7 +142,7 @@ def search_web(
         except (requests.RequestException, RobotsDisallowed, BlockedError, UnreachableError) as e:
             log.info("web result %s skipped: %s", url, e)
             continue
-        draft = extract_jsonld(page.text, page.url)
+        draft, _source = extract_product(page.text, page.url)  # JSON-LD, else store selectors
         if draft is None:  # e.g. a category page, or a store without JSON-LD
             continue
         category, subcategory = map_category(draft.breadcrumbs, name=draft.name, url=page.url) or (

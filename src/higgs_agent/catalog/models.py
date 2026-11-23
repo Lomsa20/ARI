@@ -47,6 +47,7 @@ class ProductDraft:
     breadcrumbs: list[str] = field(default_factory=list)  # store category path, top to bottom
     description: str | None = None
     image_url: str | None = None
+    condition: str | None = None  # as found: "https://schema.org/UsedCondition", "ახალი", ...
 
 
 class Product(BaseModel):
@@ -75,8 +76,18 @@ class Product(BaseModel):
     )
     description: str | None = Field(None, description="Product description, at most 2,000 chars")
     image_url: str | None = Field(None, description="Main product image")
-    source: Literal["jsonld", "llm", "web"] = Field(
-        description="Where the data came from: JSON-LD, LLM extraction, or web search"
+    source: Literal["jsonld", "html", "llm", "web"] = Field(
+        description=(
+            "Where the data came from: JSON-LD, the store's HTML (CSS selectors from "
+            "config/stores.yaml), LLM extraction, or web search"
+        )
+    )
+    condition: Literal["new", "used", "refurbished", "open_box"] | None = Field(
+        None,
+        description=(
+            "Item condition when the store states it; None = not stated (sold as new). "
+            "Used, refurbished and open-box items are never grouped with new ones"
+        ),
     )
     group_key: str = Field(
         "", description="Same value for the same product in different stores (price comparison)"

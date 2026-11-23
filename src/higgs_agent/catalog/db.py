@@ -48,7 +48,8 @@ CREATE TABLE IF NOT EXISTS products (
     image_url               TEXT,
     source                  TEXT NOT NULL,         -- jsonld | llm | web
     scraped_at              TEXT NOT NULL,         -- ISO 8601, UTC
-    group_key               TEXT NOT NULL DEFAULT ''
+    group_key               TEXT NOT NULL DEFAULT '',
+    condition               TEXT                   -- new / used / refurbished / open_box / NULL
 );
 CREATE INDEX IF NOT EXISTS idx_products_store ON products(store);
 CREATE INDEX IF NOT EXISTS idx_products_category ON products(category);
@@ -122,6 +123,7 @@ _COLUMNS = (
     "source",
     "scraped_at",
     "group_key",
+    "condition",
 )
 
 
@@ -144,7 +146,20 @@ def connect(path: Path | str | None = None) -> sqlite3.Connection:
     if str(path) != ":memory:":
         conn.execute("PRAGMA journal_mode=WAL")  # stored in the file; harmless to repeat
     conn.executescript(SCHEMA)
+    _migrate(conn)
     return conn
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """Add columns that newer code expects to a catalog created by older code.
+
+    CREATE TABLE IF NOT EXISTS leaves an existing table as it is, so a new column must be
+    added with ALTER TABLE. Side effect: may alter the products table (and commits).
+    """
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(products)")}
+    if "condition" not in columns:  # added 2026-11-23 (used / refurbished items)
+        conn.execute("ALTER TABLE products ADD COLUMN condition TEXT")
+        conn.commit()
 
 
 def _now() -> str:

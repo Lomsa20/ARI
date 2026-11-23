@@ -278,8 +278,22 @@ def extract_jsonld(html: str, url: str, title_name: str | None = None) -> Produc
         specs=specs,
         breadcrumbs=breadcrumbs(tree, objects, name),
         description=clean_text(product.get("description")) or None,
-        image_url=_image_url(product.get("image"), url),
+        # The JSON-LD image, else the page's og:image (megatechnica.ge sends "image": null).
+        image_url=_image_url(product.get("image"), url)
+        or _image_url(meta_tags(tree).get("og:image"), url),
+        # schema.org puts the condition on the product or on its offer (breezy.ge: offer).
+        condition=_condition(product),
     )
+
+
+def _condition(product: dict[str, Any]) -> str | None:
+    """The schema.org itemCondition of the product or its first offer, as found."""
+    if product.get("itemCondition"):
+        return str(product["itemCondition"])
+    for offer in _as_list(product.get("offers")):
+        if isinstance(offer, dict) and offer.get("itemCondition"):
+            return str(offer["itemCondition"])
+    return None
 
 
 def _page_title(tree: lxml.html.HtmlElement) -> str:
