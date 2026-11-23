@@ -81,8 +81,17 @@ RRF_K = 60  # reciprocal rank fusion constant (the usual value from the RRF pape
 SEMANTIC_TIMEOUT_S = 3.0
 TYPO_MIN_SCORE = 80  # rapidfuzz ratio (0-100) a correction must reach: "arduno"/"arduino" = 92
 
+# ===== Local AI pick (find.py, web/app.py) =====
 LOCAL_LLM_MODEL = "qwen3:8b"
 OLLAMA_URL = os.getenv("OLLAMA_HOST", "http://localhost:11434")
+# Measured on the laptop CPU (2026-11-23): prompt ~35-40 tokens/s, answer ~7 tokens/s,
+# so prompt size and answer length decide the wait. 5 products in compact form (~240
+# prompt tokens) and a 2-sentence answer: ~18 s instead of ~45 s.
+AI_PRODUCTS = 5  # products the AI may recommend from (the first cards / table rows)
+AI_MAX_TOKENS = 160  # answer cap; the 2-sentence prompt usually stops well before it
+# How long Ollama keeps the model in memory after a request (its default is 5 minutes).
+# Reloading qwen3:8b after an idle pause costs ~4 s; 30 minutes covers a testing session.
+LOCAL_LLM_KEEP_ALIVE = "30m"
 
 
 def user_agent() -> str:

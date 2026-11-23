@@ -7,7 +7,7 @@ from typer.testing import CliRunner
 
 from higgs_agent import cli
 from higgs_agent.catalog import db
-from higgs_agent.find import WEB_UNAVAILABLE, ai_recommendation, find, format_table
+from higgs_agent.find import WEB_UNAVAILABLE, ai_messages, ai_recommendation, find, format_table
 from higgs_agent.search.web import WebSearchUnavailable
 
 
@@ -108,7 +108,19 @@ def test_ai_recommendation_sees_only_the_table_products():
     assert text == "Take the MSI RTX 4060 at 1099 GEL."
     assert len(chat.prompts) == 1
     prompt = chat.prompts[0][1].content
-    assert "1. MSI GeForce RTX 4060 | 1099.0 GEL | pcshop.ge" in prompt and "2." not in prompt
+    assert "1. MSI GeForce RTX 4060 | 1099 GEL | pcshop.ge" in prompt and "2." not in prompt
+
+
+def test_ai_prompt_is_compact():
+    """Prompt time on a laptop CPU grows with its size: at most 5 products, no URLs, store
+    ids removed; only the markers that matter for the pick ("web", "out of stock")."""
+    shown = [product(f"Kingston SSD {i} (4814)L", 100.0 + i, store="pcshop.ge") for i in range(8)]
+    shown[1].source, shown[2].in_stock = "web", False
+    human = ai_messages("SSD", shown)[1].content
+    assert "5. Kingston SSD 4 | 104 GEL | pcshop.ge" in human and "6." not in human
+    assert "2. Kingston SSD 1 | 101 GEL | pcshop.ge | web" in human
+    assert "3. Kingston SSD 2 | 102 GEL | pcshop.ge | out of stock" in human
+    assert "http" not in human and "(4814)" not in human
 
 
 def test_ai_recommendation_failure_is_a_message_not_a_crash():

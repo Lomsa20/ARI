@@ -44,7 +44,15 @@ from higgs_agent.catalog.categories import OUT_OF_SCOPE_CATEGORY, TAXONOMY
 from higgs_agent.catalog.grouping import MATCH_KEY_SQL, group_members, match_keys
 from higgs_agent.catalog.models import Product
 from higgs_agent.catalog.normalize import display_name
-from higgs_agent.config import WEB_SEARCH_ENABLED, load_stores
+from higgs_agent.config import (
+    AI_MAX_TOKENS,
+    AI_PRODUCTS,
+    LOCAL_LLM_KEEP_ALIVE,
+    LOCAL_LLM_MODEL,
+    OLLAMA_URL,
+    WEB_SEARCH_ENABLED,
+    load_stores,
+)
 from higgs_agent.find import ai_messages, ai_unavailable, make_local_llm, strip_think
 from higgs_agent.search.hybrid import HybridResult, VectorSearch, hybrid_search
 from higgs_agent.search.keyword import Filters, filter_sql
@@ -54,8 +62,6 @@ log = logging.getLogger(__name__)
 
 STATIC_DIR = Path(__file__).parent / "static"
 RESULT_LIMIT = 24  # products per search (grouped into fewer cards when stores share them)
-AI_PRODUCTS = 8  # products the AI sees: the first cards; more makes the CPU model slower
-AI_MAX_TOKENS = 320  # ~4-6 sentences; on a laptop CPU every token costs time
 
 # Example chips under the search box. Each one must return good results (they are also
 # in eval/queries.yaml as type "chip", so `higgs eval` checks them).
@@ -419,6 +425,25 @@ def _event(name: str, data: dict[str, Any]) -> str:
     return f"event: {name}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
+def warm_up_model() -> None:
+    """Ask Ollama to load the AI model now and keep it for LOCAL_LLM_KEEP_ALIVE.
+
+    A generate request without a prompt only loads the model (Ollama's documented way to
+    preload). Loading qwen3:8b takes ~4 s from the page cache, longer from disk. Failures
+    are only logged: the page works without the AI. Side effect: one request to Ollama.
+    """
+    import requests
+
+    try:
+        requests.post(
+            f"{OLLAMA_URL}/api/generate",
+            json={"model": LOCAL_LLM_MODEL, "keep_alive": LOCAL_LLM_KEEP_ALIVE},
+            timeout=120,
+        )
+    except requests.RequestException as e:
+        log.info("AI model warm-up skipped: %s", e)
+
+
 def serve(host: str = "127.0.0.1", port: int = 8765, open_browser: bool = True) -> None:
     """Run the server (blocking) and open the page in the default browser.
 
@@ -437,6 +462,8 @@ def serve(host: str = "127.0.0.1", port: int = 8765, open_browser: bool = True) 
     print("Loading the search indexes…")
     vectors_or_default("auto")
     vocabulary_for(db.connect())
+    # Load the AI model in the background, so the first AI pick doesn't wait for it.
+    threading.Thread(target=warm_up_model, daemon=True).start()
 
     url = f"http://{host}:{port}/"
     if open_browser:

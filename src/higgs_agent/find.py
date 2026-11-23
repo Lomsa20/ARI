@@ -30,7 +30,15 @@ from langchain_core.messages import HumanMessage, SystemMessage
 
 from higgs_agent.catalog.models import Product
 from higgs_agent.catalog.normalize import display_name
-from higgs_agent.config import FIND_LIMIT, LOCAL_LLM_MODEL, OLLAMA_URL, WEB_SEARCH_ENABLED
+from higgs_agent.config import (
+    AI_MAX_TOKENS,
+    AI_PRODUCTS,
+    FIND_LIMIT,
+    LOCAL_LLM_KEEP_ALIVE,
+    LOCAL_LLM_MODEL,
+    OLLAMA_URL,
+    WEB_SEARCH_ENABLED,
+)
 from higgs_agent.search.hybrid import VectorSearch, hybrid_search
 from higgs_agent.search.web import WebSearchUnavailable, search_web
 
@@ -125,41 +133,39 @@ def format_table(products: list[Product]) -> str:
 
 
 # ===== Optional AI summary (--ai) =====
+# Kept short on purpose: on a laptop CPU the model reads ~35-40 prompt tokens/s, so every
+# sentence here costs time on every request (config.py AI_PRODUCTS notes the numbers).
 AI_PROMPT = (
-    "You help people choose electronics from Georgian online stores. Write a short "
-    "recommendation (3-5 sentences) for the request, using ONLY the products in the list. "
-    "Never mention any product, price, store or link that is not in the list, and never "
-    "invent specifications. Prices are in GEL. Products marked 'web' come from a live web "
-    "search and are unverified: say so if you recommend one. If none of the products fits, "
-    "say that plainly."
+    "Recommend the best product for the request in at most 2 sentences, using ONLY the "
+    "numbered products. Never mention a product, price or store that is not in the list, "
+    "and never invent specifications. Prices are in GEL. A product marked 'web' is from a "
+    "live web search and unverified: say so if you recommend it. If none fits, say so."
 )
 
 
-def make_local_llm(num_predict: int = 250) -> BaseChatModel:
-    """qwen3:8b in Ollama with thinking switched off (reasoning=False).
+def make_local_llm(num_predict: int = AI_MAX_TOKENS, model: str = LOCAL_LLM_MODEL) -> BaseChatModel:
+    """The local model (qwen3 in Ollama) with thinking switched off (reasoning=False).
 
     Without that, qwen3 writes a long <think> section first, which is slow on a laptop CPU
-    and not wanted for a 3-5 sentence summary. temperature=0 keeps the answer repeatable.
-    num_predict caps the answer in tokens: 250 (~3-5 sentences) for --ai, because on a
-    laptop CPU every extra token costs time and a runaway answer would keep the user
-    waiting for minutes; `higgs classify --local` passes more for its JSON lists.
+    and not wanted for a 2-sentence pick. temperature=0 keeps the answer repeatable.
+    num_predict caps the answer in tokens (a runaway answer would keep the user waiting);
+    `higgs classify --local` passes more for its JSON lists. keep_alive keeps the model
+    loaded between requests, so a pick after a pause doesn't start with a reload.
     """
     from langchain_ollama import ChatOllama  # imported here: only needed with --ai
 
     return ChatOllama(
-        model=LOCAL_LLM_MODEL,
+        model=model,
         base_url=OLLAMA_URL,
         reasoning=False,
         temperature=0,
         num_predict=num_predict,
+        keep_alive=LOCAL_LLM_KEEP_ALIVE,
     )
 
 
 # Extra instruction for the web page, which turns "[2]" into a link to product 2.
-CITE_INSTRUCTION = (
-    " Refer to products only by their number in square brackets, like [2], and recommend "
-    "the best one first."
-)
+CITE_INSTRUCTION = " Refer to products only in square brackets, like [2], best first."
 
 
 def ai_messages(
@@ -167,15 +173,21 @@ def ai_messages(
 ) -> list[SystemMessage | HumanMessage]:
     """The prompt for a recommendation grounded in `products` only (numbered from 1).
 
-    cite=True asks for "[n]" references (the web page links them to the result cards).
-    The reply language is decided here, not left to the model: qwen3 sometimes answered
-    an English request in Georgian when the product names were Georgian.
+    Only the first AI_PRODUCTS products, in a compact form: name (store id removed, cut
+    to 60 characters), price, store, plus "web" / "out of stock" when they apply. URLs
+    and the other columns were left out: the model needs none of them to choose, and
+    each costs prompt time. cite=True asks for "[n]" references (the web page links them
+    to the result cards). The reply language is decided here, not left to the model:
+    qwen3 sometimes answered an English request in Georgian when the product names were
+    Georgian.
     """
-    listing = "\n".join(
-        f"{i}. {p.name} | {p.price_gel if p.price_gel is not None else 'price unknown'} GEL | "
-        f"{p.store} | in stock: {_cells(p)[3]} | source: {_cells(p)[5]} | {p.url}"
-        for i, p in enumerate(products, start=1)
-    )
+    lines = []
+    for i, p in enumerate(products[:AI_PRODUCTS], start=1):
+        price = f"{p.price_gel:g} GEL" if p.price_gel is not None else "price unknown"
+        extra = " | web" if p.source == "web" else ""
+        extra += " | out of stock" if p.in_stock is False else ""
+        lines.append(f"{i}. {display_name(p.name)[:60]} | {price} | {p.store}{extra}")
+    listing = "\n".join(lines)
     language = "Georgian" if re.search(r"[\u10d0-\u10ff]", request) else "English"
     system = AI_PROMPT + (CITE_INSTRUCTION if cite else "") + f" Reply in {language}."
     return [
