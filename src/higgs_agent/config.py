@@ -88,7 +88,10 @@ OLLAMA_URL = os.getenv("OLLAMA_HOST", "http://localhost:11434")
 # so prompt size and answer length decide the wait. 5 products in compact form (~240
 # prompt tokens) and a 2-sentence answer: ~18 s instead of ~45 s.
 AI_PRODUCTS = 5  # products the AI may recommend from (the first cards / table rows)
-AI_MAX_TOKENS = 160  # answer cap; the 2-sentence prompt usually stops well before it
+# Answer cap. Measured 2-sentence answers (qwen3:8b, 12 queries): English 28-66 tokens,
+# Georgian 145-235 (Georgian script costs more tokens per word). 260 never cuts a
+# Georgian answer mid-sentence; English answers stop long before it on their own.
+AI_MAX_TOKENS = 260
 # How long Ollama keeps the model in memory after a request (its default is 5 minutes).
 # Reloading qwen3:8b after an idle pause costs ~4 s; 30 minutes covers a testing session.
 LOCAL_LLM_KEEP_ALIVE = "30m"

@@ -98,12 +98,22 @@ Then the store's status is saved in `store_status`, and `docs/stores.md` is rege
   - Failures keep their reason.
 - **Log:** every decision is in `docs/stores.md` between `discovery-log` markers.
 - **Queue:** the `store_candidates` table (queued / passed / failed / added).
-- **Scheduling:** `deploy/nightly.sh` (02:30: fresh scrape, reclassify, classify --local, index, coverage) and `deploy/weekly-discover.sh` (Sun 01:00). They share `data/jobs.lock`. They're installed as systemd user timers by `deploy/install-timers.sh` (the user decides; don't install them), or via cron (README).
+- **Scheduling:** `deploy/nightly.sh` (02:30: fresh scrape, reclassify, classify --local, regroup, index, coverage) and `deploy/weekly-discover.sh` (Sun 01:00). They share `data/jobs.lock`. They're installed as systemd user timers by `deploy/install-timers.sh` (the user decides; don't install them), or via cron (README).
 
 **Re-categorizing without re-scraping** (`scrapers/reclassify.py`):
 - `higgs reclassify`: re-runs the rules over every stored product (breadcrumb rebuilt from `specs["store_category"]`), keeps cached LLM answers, never deletes. Run it after any rule change.
 - `higgs classify --local`: qwen3:8b (thinking off) on what is left in `other`, batches of 20, saved after each batch and cached, so Ctrl+C is safe. Hours on the CPU: run it overnight, never while the user is testing the app, then re-index the changed products.
 - `higgs coverage`: writes `docs/coverage.md` (category x store counts, none/few flags, probe terms); the "before" snapshot and findings above its markers are hand-written.
+
+**Cross-store matching** (`catalog/grouping.py`, `higgs regroup`; nightly after classification; built 2026-11-23):
+- The strict `group_key` matched only 636 groups across stores, because stores fill the MPN and brand fields differently.
+- `regroup()` keeps those groups and joins listings from different stores that share a strong model code (letters + digits, 5+ chars; not chipset or "N-in-1" codes; not a code naming 4+ products in one store) when nothing contradicts it:
+  - same top-level category, and not `computers` (one laptop code covers many configurations);
+  - brands agree, or the known brand appears in the other listing's name;
+  - prices are within 3×;
+  - the largest stated size per dimension matches (lengths in mm, storage in GB).
+- Result: 998 groups (2,530 products). No clear mistakes in two samples of 20 random new links, apart from colour variants of one model.
+- Stored in the `product_groups` table, recomputed from scratch each run. The web page groups by it, falling back to `group_key` for products scraped since (`MATCH_KEY_SQL`, `match_keys`, `group_members`).
 
 ## Catalog (`src/higgs_agent/catalog/`)
 
@@ -132,8 +142,11 @@ Then the store's status is saved in `store_status`, and `docs/stores.md` is rege
 
 - `products`: JSON columns for lists and dicts.
 - `products_fts`: FTS5 over name, brand, part_numbers_normalized and specs; `unicode61`, so Georgian works; rowid = products rowid.
+- `products_trigram`: FTS5 trigram index over names (substring search).
 - `llm_cache`
 - `store_status`
+- `store_candidates`: the store discovery queue.
+- `product_groups`: product id -> cross-store group id (`higgs regroup`).
 
 ## Search (`src/higgs_agent/search/`; built 2026-11-21/22)
 
@@ -189,7 +202,13 @@ Out-of-stock products are hidden by default, unknown prices are hidden when a pr
 - `POST /api/suggest-store`: queues a domain in `store_candidates`.
 - The AI may cite only "[n]" from its list; the page drops other citations and renders all text with `textContent`.
 - Fonts (Noto Sans and Noto Sans Georgian, OFL) are bundled in `static/fonts/`.
-- `serve()` warms up Chroma and the vocabulary before listening.
+- `serve()` warms up Chroma and the vocabulary before listening, and loads the AI model in the background (`warm_up_model`).
+- **AI pick speed** (measured 2026-11-23 on the laptop CPU, qwen3:8b):
+  - Prompt processing runs at ~35-40 tokens/s and output at ~5-7 tokens/s, so prompt size and answer length decide the wait.
+  - The prompt (`find.ai_messages`) is the first `AI_PRODUCTS` (5) products as `name | price | store` (+ `web` / `out of stock`) and asks for at most 2 sentences. `AI_MAX_TOKENS` is 260: measured Georgian answers reach 235 tokens, English stops by ~70.
+  - `keep_alive` is 30 min (`LOCAL_LLM_KEEP_ALIVE`).
+  - Result: English picks take ~15-30 s (was 40-60); Georgian 28-74 s, because Georgian answers are 3-4× more tokens.
+- **qwen3:4b, as pulled (2026-11-23), is a thinking-only build:** `think: false` and `/no_think` are ignored. It wrote 2,824 tokens (599 s) for one pick against 66 tokens (21 s) for 8b. Don't use it; the non-thinking candidate would be `qwen3:4b-instruct` (the user pulls models).
 
 ## Agent graph (M3, `src/higgs_agent/agent/`, planned)
 
@@ -249,6 +268,7 @@ langchain, langchain-anthropic, langchain-ollama, requests, lxml, pyyaml, pydant
 | `reclassify`: re-run the category rules over the stored catalog | done |
 | `classify [--local/--cloud] [--limit N]`: LLM categories for what is left in `other` | done |
 | `index`: trigram backfill + Chroma refresh (only changed products) | done |
+| `regroup`: recompute cross-store groups (catalog/grouping.py) | done |
 | `web [--port N] [--open/--no-open]`: the parts finder web page (also `./run.sh web`) | done |
 | `ask "<request>"`: one-shot recommendation | M3 |
 | `chat`: multi-turn chat with memory; `/new` starts a new thread | M3 |
@@ -281,6 +301,7 @@ src/higgs_agent/
   scrapers/ http.py  discover.py  jsonld.py  llm_extract.py  pipeline.py  reclassify.py
             onboarding.py (store discovery: queue -> vetting -> stores.yaml)
   catalog/coverage.py        docs/coverage.md report
+  catalog/grouping.py        cross-store matching (`higgs regroup` -> product_groups)
   reports.py                 writes generated tables between markers in docs/*.md
   search/   keyword.py  typos.py  synonyms.py  vectors.py  hybrid.py  web.py
   find.py                    `higgs find`: hybrid search -> web fallback -> table -> optional --ai
