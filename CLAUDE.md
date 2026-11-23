@@ -181,7 +181,7 @@ Out-of-stock products are hidden by default, unknown prices are hidden when a pr
 
 **`find`:**
 - Runs `hybrid_search`. With no good match, it tries the web fallback, then shows the relaxed answer.
-- Prints a table: name, price, store, in stock, URL, source. `--ai` adds one qwen3 call (thinking off, temperature 0) grounded in the table.
+- Prints a table: name, price, store, in stock, URL, source. `--ai` adds the AI pick (`ai_pick.py`, below) for the table's products.
 
 **Web fallback** (`search/web.py`):
 - ddgs `backend="auto"` with `" site:.ge"` appended.
@@ -205,9 +205,18 @@ Out-of-stock products are hidden by default, unknown prices are hidden when a pr
 - `serve()` warms up Chroma and the vocabulary before listening, and loads the AI model in the background (`warm_up_model`).
 - **AI pick speed** (measured 2026-11-23 on the laptop CPU, qwen3:8b):
   - Prompt processing runs at ~35-40 tokens/s and output at ~5-7 tokens/s, so prompt size and answer length decide the wait.
-  - The prompt (`find.ai_messages`) is the first `AI_PRODUCTS` (5) products as `name | price | store` (+ `web` / `out of stock`) and asks for at most 2 sentences. `AI_MAX_TOKENS` is 260: measured Georgian answers reach 235 tokens, English stops by ~70.
+  - The products the model sees (`ai_pick.product_lines`): the first `AI_PRODUCTS` (5), each as `name | price | store` (+ `N stores` / `web` / `out of stock`).
+  - **Structured pick** (`ai_pick.py`, 2026-11-23):
+    - The model returns only `{"product": n, "reason": code}` (best_match, cheapest, only_in_stock, most_stores, exact_part, none_fits).
+    - Code checks the claims it can (lowest price, only one in stock, most stores, matching part number); an unsupported claim becomes best_match.
+    - Code writes the sentence from a Georgian or English template (`TEMPLATES`), with the name, price and store from the catalog and a leading `[n]`.
+    - Unparseable output or a number outside the list falls back to the free-text answer (`ai_messages`, at most 2 sentences, `AI_MAX_TOKENS` 260: Georgian free-text answers reach 235 tokens).
   - `keep_alive` is 30 min (`LOCAL_LLM_KEEP_ALIVE`).
-  - Result: English picks take ~15-30 s (was 40-60); Georgian 28-74 s, because Georgian answers are 3-4× more tokens.
+  - Measured on 12 queries (2026-11-23), uncached prompts:
+    - structured + template: median 15.8 s in either language (12.6 s reading the prompt, 3.2 s for 14 JSON tokens);
+    - free text: English 22-23 s, Georgian 57-59 s (206-token answers, often ungrammatical Georgian from qwen3:8b).
+    - Measure with fresh prompts: Ollama caches a prompt it has already read, so a repeated benchmark shows ~0.2 s prompt times.
+  - Known weakness: the model often claims "cheapest" for a product that isn't. The check catches it, so the sentence never says it, but the pick itself stays (3 of 4 picks that differed from the free-text pick were pricier for this reason).
 - **qwen3:4b, as pulled (2026-11-23), is a thinking-only build:** `think: false` and `/no_think` are ignored. It wrote 2,824 tokens (599 s) for one pick against 66 tokens (21 s) for 8b. Don't use it; the non-thinking candidate would be `qwen3:4b-instruct` (the user pulls models).
 
 ## Agent graph (M3, `src/higgs_agent/agent/`, planned)
@@ -305,6 +314,7 @@ src/higgs_agent/
   reports.py                 writes generated tables between markers in docs/*.md
   search/   keyword.py  typos.py  synonyms.py  vectors.py  hybrid.py  web.py
   find.py                    `higgs find`: hybrid search -> web fallback -> table -> optional --ai
+  ai_pick.py                 the AI pick: structured {product, reason} -> checked template sentence
   evaluate.py                `higgs eval`
   web/      app.py  static/ (index.html  app.css  app.js  fonts/)
   agent/    (M3) models.py  state.py  nodes.py  router.py  web_search.py  prompts.py  graph.py

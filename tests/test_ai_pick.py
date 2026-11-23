@@ -203,3 +203,12 @@ def test_ai_reply_language_follows_the_request():
         chat = StubChat("ok")
         ai_recommendation(request, shown, llm=chat)
         assert chat.prompts[0][0].content.endswith(f"Reply in {language}.")
+
+
+def test_exact_part_found_in_the_name_counts():
+    """edisonstore.ge keeps BC547 only in the name (no part-number field): still exact."""
+    item = product("ბიპოლარური NPN ტრანზისტორი BC547 (4814)", 0.3, store="edisonstore.ge")
+    result = structured_pick(
+        PickingChat(Pick(product=1, reason="exact_part")), "BC547 transistor", [item]
+    )
+    assert result.reason == "exact_part"

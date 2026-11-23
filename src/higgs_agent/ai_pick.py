@@ -34,7 +34,12 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, Field
 
 from higgs_agent.catalog.models import Product
-from higgs_agent.catalog.normalize import display_name, query_part_numbers
+from higgs_agent.catalog.normalize import (
+    display_name,
+    normalize_part_number,
+    part_numbers_in_text,
+    query_part_numbers,
+)
 from higgs_agent.config import (
     AI_MAX_TOKENS,
     AI_PRODUCTS,
@@ -176,6 +181,10 @@ def check_reason(
     prices = [p.price_gel for p in shown if p.price_gel is not None and p.in_stock is not False]
     counts = store_counts[: len(shown)] if store_counts else []
     mine = counts[pick.product - 1] if counts else 0
+    # The chosen product's codes: its part numbers plus codes in its name (edisonstore.ge's
+    # "ბიპოლარური NPN ტრანზისტორი BC547" has BC547 only in the name).
+    codes = set(chosen.part_numbers_normalized)
+    codes |= {normalize_part_number(c) for c in part_numbers_in_text(chosen.name)}
     # Whether the facts support each reason code can check; best_match is the model's
     # judgement and stays as it is.
     supported = {
@@ -184,7 +193,7 @@ def check_reason(
         and chosen.price_gel <= min(prices),
         "only_in_stock": chosen.in_stock is True and sum(p.in_stock is True for p in shown) == 1,
         "most_stores": mine >= 2 and mine == max(counts, default=0),
-        "exact_part": bool(set(query_part_numbers(request)) & set(chosen.part_numbers_normalized)),
+        "exact_part": bool(set(query_part_numbers(request)) & codes),
     }
     return pick.reason if supported.get(pick.reason, True) else "best_match"
 
