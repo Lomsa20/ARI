@@ -155,8 +155,8 @@ def make_thumbnails(data: bytes, url: str, root: Path = THUMBS_DIR) -> Outcome:
     return Outcome(url, "ok", hashlib.sha1(data).hexdigest(), width, height, total)
 
 
-def download(client: PoliteClient, url: str) -> Outcome:
-    """Fetch one image politely and make its thumbnails. Never raises."""
+def download(client: PoliteClient, url: str, root: Path = THUMBS_DIR) -> Outcome:
+    """Fetch one image politely and make its thumbnails under `root`. Never raises."""
     try:
         if not client.allowed(url):
             return Outcome(url, "failed", error="robots.txt disallows it")
@@ -166,7 +166,7 @@ def download(client: PoliteClient, url: str) -> Outcome:
         return Outcome(url, "failed", error=str(e)[:120])
     if len(response.content) > MAX_BYTES:
         return Outcome(url, "failed", error=f"too large ({len(response.content)} bytes)")
-    return make_thumbnails(response.content, url)
+    return make_thumbnails(response.content, url, root)
 
 
 def save(conn: sqlite3.Connection, outcome: Outcome) -> None:
@@ -190,6 +190,7 @@ def fetch_thumbnails(
     hosts_at_once: int = 8,
     client_factory: Callable[[], PoliteClient] = lambda: PoliteClient(max_retries=2, timeout=15),
     progress: Callable[[int, int], None] = lambda done, total: None,
+    root: Path = THUMBS_DIR,
 ) -> dict[str, int]:
     """Download every pending image and make its thumbnails; then mark placeholders.
 
@@ -211,7 +212,7 @@ def fetch_thumbnails(
         nonlocal done
         client = client_factory()
         for url in host_urls:
-            outcome = download(client, url)  # the slow part runs without the lock
+            outcome = download(client, url, root)  # the slow part runs without the lock
             with lock:
                 save(conn, outcome)
                 counts[outcome.status] += 1
