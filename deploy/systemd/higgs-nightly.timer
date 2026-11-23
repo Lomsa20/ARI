@@ -4,7 +4,9 @@ Description=higgs-agent nightly job at 02:30
 
 [Timer]
 OnCalendar=*-*-* 02:30:00
-# Persistent: if the laptop was asleep at 02:30, run the missed job after it wakes up.
+# Persistent: systemd stores the last run on disk; if the laptop was off or asleep at
+# 02:30, the missed job runs as soon as the timer is active again (after waking up, or
+# after the next boot and login; at boot with `loginctl enable-linger`).
 Persistent=true
 
 [Install]

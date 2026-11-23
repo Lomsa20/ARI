@@ -4,9 +4,9 @@ A parts finder for Georgian online tech stores (Higgs AI agent course). Describe
 
 - **Scraper:** one generic pipeline for every store (sitemaps + schema.org JSON-LD). Adding a store means adding its domain to `config/stores.yaml`.
 - **Search:** keywords, typo correction, Georgian–English synonyms, substring and meaning-based matches, merged with reciprocal rank fusion. Exact part numbers always come first.
-- **Web page:** `./run.sh web`. Catalog results at once, web results and a local-AI recommendation streamed in after.
-- **CLI:** `./run.sh "<request>"` (`higgs find`).
-- **Next:** the LangGraph agent (M3). See `CLAUDE.md`, the spec in `docs/agent_spec.json`, per-store status in `docs/stores.md`, and catalog coverage in `docs/coverage.md`.
+- **Web page:** `./run.sh web`. Catalog results at once; then an AI agent (qwen3 on this computer) decides whether to search the web, checks the live price of its pick, and recommends it. Each step shows as it happens.
+- **CLI:** `./run.sh "<request>"` (`higgs find`), and `./run.sh ask "<request>"` (`higgs ask`) for the agent.
+- **Next:** multi-turn chat with memory (rest of M3). See `CLAUDE.md`, the spec in `docs/agent_spec.json`, per-store status in `docs/stores.md`, and catalog coverage in `docs/coverage.md`.
 
 ## Setup
 
@@ -39,8 +39,8 @@ This starts the server at http://127.0.0.1:8765 (reachable from this computer on
 - **Search:** type a request, or click an example chip. Budgets in the request work in both languages: "under 2000 GEL", "2000 ლარამდე".
 - **Results:** one card per product with a row per store; the cheapest store is highlighted. Each store name links to its product page, and each card says when its prices were checked.
 - **Filters:** category, price range, in stock only, store; sort by relevance or price.
-- **From the web (not verified):** appears only when the catalog has no good match. Prices there come live from store pages.
-- **AI pick:** qwen3 on this computer (about a minute). It may cite only the products shown, as [1], [2], …, and the first cited product gets an "AI pick" badge.
+- **From the web (not verified):** appears when the AI agent searches the web, which it may do only when the catalog has fewer than 3 good matches (with the AI off: when it has none). Prices there come live from store pages.
+- **AI pick:** an agent with three tools (catalog search, web search, live price check), at most 3 calls per question, about 30-55 s on this computer. Each call is listed as it happens. The answer names one product as [n] (a link to its card, which gets an "AI pick" badge) and links its store page; the sentence is written by the app from the catalog and the store page, not by the model.
 - **ქა / EN:** switches the interface language.
 - **"Know a store we're missing?":** queues a domain for automatic vetting (`higgs discover`).
 
@@ -52,6 +52,7 @@ This starts the server at http://127.0.0.1:8765 (reachable from this computer on
 ./run.sh "arduno uno"                  # typo -> 'Did you mean "arduino uno"?'
 ./run.sh "BC547 transistor"            # exact part number first
 ./run.sh "cheap graphics card for gaming" --ai   # plus a short qwen3 recommendation
+./run.sh ask "RTX 5060 under 2000 GEL"   # the agent: prints each tool call, then its pick
 ./run.sh "ESP32 devkit" --no-web       # catalog only
 ```
 
@@ -111,7 +112,7 @@ loginctl enable-linger $USER          # optional: also run when you're logged ou
 ./deploy/install-timers.sh --remove   # uninstall
 ```
 
-`Persistent=true`: a job missed while the laptop slept runs after it wakes. Logs go to `data/logs/nightly.log` and `data/logs/discover.log`.
+`Persistent=true`: a job missed while the laptop was off or asleep runs as soon as the timer is active again: after waking up, or after the next login (at boot, with `enable-linger`). A catch-up of the nightly job then runs while you use the laptop; it has lower CPU priority (`Nice=10`), but Ollama doesn't, so AI answers are slower until it finishes. Logs go to `data/logs/nightly.log` and `data/logs/discover.log`.
 
 **cron (alternative):** run `crontab -e` and add (with your project path):
 

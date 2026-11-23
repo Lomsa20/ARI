@@ -19,7 +19,7 @@ A course project (Higgs AI agent course): a shopping agent for Georgian online t
 - The User-Agent contact address comes only from `HIGGS_CONTACT` in `.env`. Never write an address into code or config.
 - **Tests never use the network** in the default run: HTTP, web search (ddgs) and LLM calls are faked (`tests/conftest.py`, `tests/test_web_search.py`). Live tests carry `@pytest.mark.live` and run only with `pytest -m live`.
 - Never bypass bot protection: such stores are recorded as `blocked`.
-- **LLM calls:** don't make live Anthropic calls until the user confirms the key works (as of 2026-11-20 it was rejected with 401). `higgs find --ai` and the web page use the local `qwen3:8b` (pulled by the user). `nomic-embed-text` is pulled (2026-11-21).
+- **LLM calls:** don't make live Anthropic calls until the user confirms the key works (as of 2026-11-20 it was rejected with 401). `higgs find --ai`, `higgs ask` and the web page use the local `qwen3:8b` (pulled by the user). `nomic-embed-text` is pulled (2026-11-21).
 - **Heavy jobs** (`higgs classify --local`, a full re-index, full re-scrapes) never run while the user might be testing the app: they hog the CPU and Ollama. The user runs `higgs classify --local && higgs index` overnight.
 - **Example chips** on the web page (`web/app.py` EXAMPLES) must return real matches: each is in `eval/queries.yaml` as type `chip` with `expect_good: true`, and a test checks the lists match.
 - **Commits:** commit after every step that works, on the `find-demo` branch; never commit `data/`, `.env` or `.env.example`.
@@ -32,8 +32,8 @@ config/stores.yaml -> scrapers/pipeline.py -----------------------------> catalo
                        -> extract_jsonld -> extract_llm_fallback             llm_cache, store_status
                        -> normalize -> store
                                                                              -> search (M2): FTS5 BM25 + Chroma
-user -> agent graph (M3, LangGraph): parse_request -> search_catalog            vectors, fused with RRF
-          -> evaluate -> router -> (search_catalog | web_search | recommend)
+user -> agent (M3, LangGraph tool loop, qwen3:8b): agent <-> tools          vectors, fused with RRF
+          (search_catalog | search_web | check_price; max 3 calls) -> answer (code)
 ```
 
 Pipeline order everywhere: **scrape -> catalog -> search -> agent**.
@@ -98,7 +98,7 @@ Then the store's status is saved in `store_status`, and `docs/stores.md` is rege
   - Failures keep their reason.
 - **Log:** every decision is in `docs/stores.md` between `discovery-log` markers.
 - **Queue:** the `store_candidates` table (queued / passed / failed / added).
-- **Scheduling:** `deploy/nightly.sh` (02:30: fresh scrape, reclassify, classify --local, regroup, index, coverage) and `deploy/weekly-discover.sh` (Sun 01:00). They share `data/jobs.lock`. They're installed as systemd user timers by `deploy/install-timers.sh` (the user decides; don't install them), or via cron (README).
+- **Scheduling:** `deploy/nightly.sh` (02:30: fresh scrape, reclassify, classify --local, regroup, index, coverage) and `deploy/weekly-discover.sh` (Sun 01:00). They share `data/jobs.lock`. They're installed as systemd user timers by `deploy/install-timers.sh` (the user decides; don't install them), or via cron (README). Both timers have `Persistent=true` (tested in `tests/test_deploy.py`): a run missed while the laptop was off or asleep starts as soon as the timer is active again (after waking, or after the next login; at boot with `loginctl enable-linger`). So a catch-up nightly job can run while the user is on the laptop: `Nice=10`, but Ollama isn't niced.
 
 **Re-categorizing without re-scraping** (`scrapers/reclassify.py`):
 - `higgs reclassify`: re-runs the rules over every stored product (breadcrumb rebuilt from `specs["store_category"]`), keeps cached LLM answers, never deletes. Run it after any rule change.
@@ -181,7 +181,7 @@ Out-of-stock products are hidden by default, unknown prices are hidden when a pr
 
 **`find`:**
 - Runs `hybrid_search`. With no good match, it tries the web fallback, then shows the relaxed answer.
-- Prints a table: name, price, store, in stock, URL, source. `--ai` adds the AI pick (`ai_pick.py`, below) for the table's products.
+- Prints a table: name, price, store, in stock, URL, source. `--ai` adds the AI pick (`ai_pick.py`, below) for the table's products. The agent (`higgs ask`, the web page) reuses ai_pick's fact checks and templates.
 
 **Web fallback** (`search/web.py`):
 - ddgs `backend="auto"` with `" site:.ge"` appended.
@@ -194,10 +194,10 @@ Out-of-stock products are hidden by default, unknown prices are hidden when a pr
 
 **Web page** (`./run.sh web` = `higgs web`; FastAPI on 127.0.0.1:8765; plain HTML/CSS/JS, no build step; design in `docs/design.md`):
 - `GET /api/search`: grouped cards. Same `group_key`, one row per store; a store's variants get their own cards; the cheapest row is highlighted.
-- `GET /api/stream` (server-sent events):
-  - `web_start`/`web` only when the catalog has no good match;
-  - then `ai_start` (card ids in the AI's numbering), `ai_token`…, `ai_done`/`ai_error`, `done`.
-  - The model streams with `astream`, and a disconnect (a new search) stops it.
+- `GET /api/stream` (server-sent events), since 2026-11-23 driven by the agent (below):
+  - `ai_start`; per tool call `tool_start {n, name, args, by}` and `tool_done {n, name, by, status, seconds, detail}`; `web_start`/`web` (cards `w-<i>`) when the agent calls search_web; `ai_done {text, reason, refs, link}` (`refs`: card id per product number, so "[n]" jumps to the card; `link`: the pick's store page, its store name becomes the link) or `ai_error`; `done`.
+  - Without the AI (`ai=false`) or when the agent fails (Ollama down): the code rule instead, `web_start`/`web` only when the catalog has no good match.
+  - A disconnect (a new search) closes the stream, which cancels the agent's model call.
 - `GET /api/meta`: filter options and the example chips.
 - `POST /api/suggest-store`: queues a domain in `store_candidates`.
 - The AI may cite only "[n]" from its list; the page drops other citations and renders all text with `textContent`.
@@ -219,32 +219,40 @@ Out-of-stock products are hidden by default, unknown prices are hidden when a pr
   - "cheapest" is applied by code: the model often claimed "cheapest" for a pricier product, so the pick switches to the lowest-priced in-stock product shown (`resolve_pick`). On the 12 measured queries this made 3 worse picks equal the free-text picks; agreement with free text went from 8/12 to 10/12.
 - **qwen3:4b, as pulled (2026-11-23), is a thinking-only build:** `think: false` and `/no_think` are ignored. It wrote 2,824 tokens (599 s) for one pick against 66 tokens (21 s) for 8b. Don't use it; the non-thinking candidate would be `qwen3:4b-instruct` (the user pulls models).
 
-## Agent graph (M3, `src/higgs_agent/agent/`, planned)
+## Agent (M3, `src/higgs_agent/agent/`; tool loop built 2026-11-23)
 
-Course patterns to follow:
+The user asked for a real agent with tools (2026-11-23): qwen3:8b decides when to search the web. This replaced the earlier plan of fixed nodes (parse_request -> search_catalog -> evaluate -> router -> recommend). Still to do for M3: `chat` with MemorySaver + `thread_id` (course `13_memory_saver.py`) and follow-ups like "anything cheaper?".
 
-- `10_iterative_research.py`: loop with a cap.
-- `13_memory_saver.py`: MemorySaver + `thread_id`.
-- `16_research_with_tavily.py`: web search inside a graph, skipped gracefully when unavailable. We use ddgs (`search/web.py`) instead of Tavily.
-- Style: TypedDict state, Annotated reducers, nodes returning partial updates, conditional edges with a mapping dict, one trace line per node: `[node] iteration=<n> candidates=<count> query='<latest query>'`.
+**Graph** (`graph.py`; course `11. MultiAgent/1_tool_calling_agent.py`, cap as in `10_iterative_research.py`):
 
-**State** (`state.py`):
+```
+START -> agent -(tool calls, under the cap)-> tools -(a check settled the pick)-> answer -> END
+           ^  \-(no tool calls, or cap reached)------------------------------> answer
+           \--------------------------------------(otherwise)- tools
+```
 
-- `messages` uses `add_messages`.
-- `queries`, `candidates` and `web_results` use a **custom reducer that resets on a sentinel**, which `parse_request` sends. A plain `operator.add` would leak results into the next request, because the checkpointer restores state between turns.
-- Other fields: `request`, `requirements`, `evaluation`, `iteration`, `max_iterations` (3), `recommendation`.
+- **State** (`AgentState`): `messages` (`add_messages`), `found` (`operator.add`: every product listed to the model, numbered across the question), `checks` (`_merge`: found index -> page read now), plus plain fields `calls`, `rounds`, `good_matches`, `max_price`, `web_used`, `last_checked`, `settled`, `answer`. No checkpointer yet (one question per run).
+- **agent** (async, `ainvoke`): `llm.bind_tools(TOOL_SCHEMAS)`. With no calls left it also binds Ollama's `format` (the Pick JSON schema): the tools stay bound so the prompt prefix, and Ollama's cache of it, is unchanged (4.8 s in a probe).
+- **tools**: our own node, not the prebuilt ToolNode: calls run one at a time under the rules, each answered by a ToolMessage. A check_price that confirms the product (page read, not out of stock, within budget; or the page couldn't be read) **settles** the pick, and the question ends without another model call.
+- **answer**: code writes the sentence. Pick: the settled product, else the model's JSON `{"product", "reason"}`, else the product it last checked, else the first good match, else "none fits". A "cheapest" claim switches to the real cheapest of the same search (good matches only). If the pick's page wasn't read and a call is left, code checks it (`by="code"`). Reason: a model claim the live facts support, else `ai_pick.proven_reason` (only in stock > cheapest > most stores > best match; never "exact part" on its own: every ESP32 listing contains "ESP32", an ESP32 power board too). Sentence: `ai_pick.format_pick` + "Price checked on the store's page just now." / "…now says it is out of stock." (not for web results, which already say "not verified").
+- `run_agent()` yields LangGraph "custom" stream events (`get_stream_writer`): `model`, `tool_start`, `tool_done`, `answer`. The model and tools come from `config["configurable"]` (`llm`, `toolbox`), so tests pass stubs (`tests/test_agent.py`: `ScriptedChat` replays tool calls).
+- The user's budget is parsed by code from the request and becomes a filter; the model's `max_price` can only lower it.
 
-**Nodes:**
+**Tools** (`tools.py`; schemas are Pydantic models titled with the tool name):
 
-- **parse_request**: structured `Requirements`. For a follow-up ("anything cheaper?"), it starts from the previous requirements and applies the change.
-- **search_catalog**: hybrid search with the latest query; new candidates are deduplicated by URL.
-- **evaluate**: structured `Evaluation`: good matches, what's missing, one refined query.
-- **router**: `recommend` if sufficient (≥ 3 good matches, or ≥ 1 in-stock exact part-number match). Else back to `search_catalog` while `iteration < max_iterations`. Else `web_search` if enabled. Else `recommend`, which explains what wasn't found.
-- **web_search**: wraps `search/web.search_web()` (ddgs, at most 1 search per request), so the same rules apply: `.ge` and configured stores only, blocked stores dropped, products with `source="web"`, labelled unverified.
-  - Log new `.ge` store domains to `docs/stores.md` under "Candidates found by web search". Never add them to the catalog.
-- **recommend**: up to 3 picks, ranked by fit and then price, in the user's language, prices in GEL. The LLM only chooses candidate URLs and writes `why_it_fits` / `trade_offs`. Code fills in name, price, stock and `other_stores` (same `group_key`) from the catalog, and drops any URL not in `candidates` or `web_results`. It says so when there are fewer than 3 good matches.
+- `search_catalog(query, max_price, category)`: the page's hybrid search + `group_products` (one product per card, cheapest store), the first `AI_PRODUCTS` (5) listed. `category` is a top-level taxonomy key (`Category` literal, tested against TAXONOMY); a guess that leaves < 3 good matches is dropped if all categories give more. The page's filters stay in force.
+- `search_web(query)`: `search/web.search_web()` (ddgs, `.ge` and configured stores, JSON-LD read by code). The budget applies; results count as read now.
+- `check_price(url)`: fetch the page live (`PoliteClient(max_retries=1, timeout=10)`, robots.txt obeyed) and read price and stock from the JSON-LD. Only for a link a result listed: links are matched loosely (scheme, `www.`, percent-escapes, trailing slash).
+- **Rules** (refused calls are explained to the model and still count): catalog first; search_web only with < 3 good matches (`ENOUGH_MATCHES`) and once; check_price only on listed links; at most `MAX_TOOL_CALLS` (3). A tool that crashes returns its error as text (course `3_tool_error_handling.py`).
+- **What the model reads:** "n. name | 1549 GEL | 3 stores | out of stock | pcshop.ge/…" (links without `https://` and `www.`, Georgian slugs decoded: fewer tokens), with a header ("3 good matches." / "Only 1 good match; you may call search_web.").
 
-The models come from `config["configurable"]["llm"]`, so tests can pass a stub; the default is `config.make_chat_model()`. Token usage per request is logged from usage metadata.
+**Measured** (2026-11-23, laptop CPU, the same 12 queries as the structured-pick comparison, after one warm-up question so the system prompt is cached as in a running app):
+
+- Median **35.4 s** (28.6-55.0) per question, against 15.8 s for the structured pick alone; the warm-up question took 29.5 s.
+- Nearly all of it is the model: round 1 (search_catalog arguments) 4-9 s; round 2 (read 5 result lines with links, write check_price with a link: 23-89 output tokens) 17-47 s. Tools: catalog search 0.1-0.3 s, live page check 1-2.5 s (7 s once), web search 3.8 s.
+- 11/12 questions took 2 model calls (search, then a check that settled the pick). BC547 (1 good match): the model searched the web (ddgs failed), answered, and code checked the price. All 12 picks were price-checked live; one price had changed (Dell WM126: 31 -> 36 GEL).
+- Picks against the structured pick: 5/12 the same; the monitor (464 GEL) and the cheap GPU (RTX 3050, 1,064 GEL) equal the "real cheapest" picks; worse: "ESP32" (an ESP32 power board instead of a dev board), "temperature sensor for arduino" (a Venz room sensor instead of a DS18B20), "laptop for programming" (i3 at 1,699 GEL instead of i7 at 1,999). Scripts: scratchpad `agent/measure_agent.py`.
+- Not built (would need the user's OK, it changes the requested signature): check_price by product number instead of link, ~20 output tokens instead of 23-89.
 
 ## LLM usage (`config.py`)
 
@@ -258,7 +266,7 @@ The models come from `config["configurable"]["llm"]`, so tests can pass a stub; 
 
 ## Dependencies
 
-langchain, langchain-anthropic, langchain-ollama, requests, lxml, pyyaml, pydantic, python-dotenv, ddgs (web search, no API key; replaces Tavily), rapidfuzz (typos), chromadb (vectors; used directly, without langchain-chroma), fastapi + uvicorn (web page); dev: pytest, ruff. langgraph is added at M3. Beyond the spec's list:
+langchain, langchain-anthropic, langchain-ollama, requests, lxml, pyyaml, pydantic, python-dotenv, ddgs (web search, no API key; replaces Tavily), rapidfuzz (typos), chromadb (vectors; used directly, without langchain-chroma), fastapi + uvicorn (web page), langgraph (the agent, since 2026-11-23); dev: pytest, ruff. Beyond the spec's list:
 
 - **protego** (robots.txt): Python's `urllib.robotparser` ignores Google-style wildcards, so it would allow URLs that pcshop.ge forbids with `Disallow: /*?`.
 - **typer** (CLI): readable commands and `--help` with little code; it was already in use and works.
@@ -279,7 +287,7 @@ langchain, langchain-anthropic, langchain-ollama, requests, lxml, pyyaml, pydant
 | `index`: trigram backfill + Chroma refresh (only changed products) | done |
 | `regroup`: recompute cross-store groups (catalog/grouping.py) | done |
 | `web [--port N] [--open/--no-open]`: the parts finder web page (also `./run.sh web`) | done |
-| `ask "<request>"`: one-shot recommendation | M3 |
+| `ask "<request>"`: the agent; prints each tool call as it happens, then the pick and its link (also `./run.sh ask`) | done (2026-11-23) |
 | `chat`: multi-turn chat with memory; `/new` starts a new thread | M3 |
 | `eval [--semantic/--no-semantic]`: run `eval/queries.yaml`, write `eval/results.md` | done (search); agent metrics at M5 |
 
@@ -310,14 +318,14 @@ src/higgs_agent/
   scrapers/ http.py  discover.py  jsonld.py  llm_extract.py  pipeline.py  reclassify.py
             onboarding.py (store discovery: queue -> vetting -> stores.yaml)
   catalog/coverage.py        docs/coverage.md report
-  catalog/grouping.py        cross-store matching (`higgs regroup` -> product_groups)
+  catalog/grouping.py        cross-store matching (`higgs regroup` -> product_groups); result cards (Card, group_products)
   reports.py                 writes generated tables between markers in docs/*.md
   search/   keyword.py  typos.py  synonyms.py  vectors.py  hybrid.py  web.py
   find.py                    `higgs find`: hybrid search -> web fallback -> table -> optional --ai
   ai_pick.py                 the AI pick: structured {product, reason} -> checked template sentence
   evaluate.py                `higgs eval`
   web/      app.py  static/ (index.html  app.css  app.js  fonts/)
-  agent/    (M3) models.py  state.py  nodes.py  router.py  web_search.py  prompts.py  graph.py
+  agent/    graph.py (LangGraph tool loop, run_agent)  tools.py (the 3 tools, rules, Toolbox)
   cli.py
 run.sh                       ./run.sh web (web page) or ./run.sh "<request>" [--ai] (CLI)
 config/synonyms.yaml         Georgian <-> English search synonyms (commented)
@@ -336,6 +344,6 @@ data/                        gitignored: catalog.db, raw/, chroma/, logs/
 |---|---|---|
 | M1 Generic scraper on pcshop.ge | `scrape --store pcshop.ge` fills the catalog, tests pass, `docs/stores.md` lists pcshop.ge | done, except the live LLM-fallback test, which waits for the API key |
 | M2 Search | `index` builds both indexes, exact part numbers rank first, fusion tests pass | done (hybrid search, eval) |
-| M3 LangGraph agent | `ask` returns grounded picks (fixture and real catalog); `chat` handles "anything cheaper?" | |
+| M3 LangGraph agent | `ask` returns grounded picks (fixture and real catalog); `chat` handles "anything cheaper?" | `ask` and the page's agent done (tool loop); `chat` to do |
 | M4 Coverage | ee.ge, zoommer.ge and a component shop reported; web_search works | |
 | M5 Evaluation and demo | `eval` meets targets (0 hallucinated URLs, 0 budget violations, top-3 hit rate ≥ 0.8); README | |

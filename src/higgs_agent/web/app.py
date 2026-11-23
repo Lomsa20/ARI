@@ -4,19 +4,21 @@ Endpoints:
   GET  /                    the page (static/index.html); CSS, JS and fonts under /static
   GET  /api/meta            categories and stores with product counts, example queries
   GET  /api/search          catalog results at once, grouped across stores
-  GET  /api/stream          server-sent events, in order: web results (only when the
-                            catalog has no good match), then the local qwen3
-                            recommendation token by token, then "done"
+  GET  /api/stream          server-sent events from the AI agent (agent/graph.py): each
+                            tool call as it starts and ends (tool_start, tool_done), its web
+                            results (web_start, web), its answer (ai_done) or ai_error,
+                            then "done". Without the AI, only web results, and only when
+                            the catalog has no good match.
   POST /api/suggest-store   "Know a store we're missing?": queue a domain for vetting
 
-Why two requests: catalog results take ~0.1 s, the web search up to 20 s, and qwen3 on a
-laptop CPU about a minute. The page shows the catalog at once and lets the slow parts
-stream in afterwards over one EventSource connection (server-sent events: plain HTTP,
-one-way, built into every browser, unlike WebSockets).
+Why two requests: catalog results take ~0.1 s, the agent 20-45 s on a laptop CPU (more
+with a web search). The page shows the catalog at once and lets the agent's steps stream
+in afterwards over one EventSource connection (server-sent events: plain HTTP, one-way,
+built into every browser, unlike WebSockets).
 
-Everything the page shows comes from the catalog or the store pages; the AI text may only
-cite products by their number in the list it was given ("[2]"), and the page drops any
-citation that isn't in that list.
+Everything the page shows comes from the catalog or the store pages. The agent's answer
+is a sentence code writes from a template; it cites products by their number in the
+lists the model saw ("[2]"), and the page drops any citation that isn't on the page.
 
 Pipeline position: scrape -> catalog -> search -> [user interface]. Started by `higgs web`
 (or `./run.sh web`). The CLI keeps working alongside it.

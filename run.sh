@@ -7,9 +7,10 @@
 #   ./run.sh "ESP32-WROOM-32" --ai      plus a short recommendation from the local qwen3:8b
 #   ./run.sh "RTX 4060" --no-web        catalog only
 #   ./run.sh web                        the parts finder web page (opens the browser)
+#   ./run.sh ask "RTX 5060 under 2000 GEL"  the AI agent: searches, maybe the web, checks the price
 #   ./run.sh --help                     all options
 #
-# Every argument is passed to `higgs find` unchanged.
+# Other arguments are passed to `higgs find` unchanged.
 
 set -euo pipefail  # stop on the first error, on unset variables, and on failures in pipes
 
@@ -29,5 +30,9 @@ source .venv/bin/activate
 if [[ "${1:-}" == "web" ]]; then
     shift
     exec higgs web "$@"
+fi
+if [[ "${1:-}" == "ask" ]]; then  # the AI agent in the terminal (higgs ask)
+    shift
+    exec higgs ask "$@"
 fi
 exec higgs find "$@"

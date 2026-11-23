@@ -11,6 +11,7 @@ dependencies = [
     "langchain>=1.0",
     "langchain-anthropic>=1.7",  # Claude (claude-haiku-5-5 by default, see config.py)
     "langchain-ollama>=1.0",     # local alternative (qwen3:8b), one-line switch in config.py
+    "langgraph>=1.0",            # the agent's tool loop (agent/graph.py), course style
     # Scraping
     "requests>=2.31",            # HTTP client (same library as the course's Tavily example)
     "lxml>=5.0",                 # HTML parsing

@@ -105,16 +105,20 @@ the accent role switches to sky blue.
 
 1. **Catalog results first.** `GET /api/search` returns the grouped results in one
    request, about 0.1 s after the request embedding.
-2. **Web results later.** `GET /api/stream` (server-sent events) runs the web search only
-   when the catalog has no good match, the same rule as `higgs find`. Results are added
-   under "From the web · not verified". "Web search unavailable" is shown as a quiet
-   note, not an error.
-3. **AI pick last.** The same stream then runs qwen3 and sends tokens as they arrive.
-   The panel shows a progress bar with the elapsed time.
-   - The prompt numbers the products, and the model cites them as `[1]`.
-   - The UI turns citations into links and puts a yellow "AI pick" badge on the
-     product it chose first.
-   - Citations of products not in the list are dropped, never shown.
+2. **The AI agent next (changed 2026-11-23).** `GET /api/stream` (server-sent events)
+   runs the agent (`agent/graph.py`): qwen3 decides which tools to call. The AI panel
+   lists each call as it starts and fills in its result and time when it ends ("Searched
+   the catalog for “RTX 5060”, up to 2,000 ₾: 13 good matches (0.1 s)"); a price check
+   the app adds itself is marked "(added by the app)". The panel shows a progress bar
+   with the elapsed time.
+   - When the agent searches the web, results are added under "From the web (not
+     verified)"; "Web search unavailable" is a quiet note, not an error.
+   - The answer is one sentence written by code. It cites the product as `[n]` (a
+     button that jumps to its card, with a yellow "AI pick" badge on the card), and the
+     store name is a link to the product page.
+   - Citations of products not on the page are dropped, never shown.
+3. **Without the AI** (Ollama off): "AI pick unavailable", and the web is searched by the
+   old rule, only when the catalog has no good match (same as `higgs find`).
 4. **Grouping.** One card per `group_key` with one row per store. The cheapest row has
    the yellow highlight, and every row links to the store page.
 5. **Price dates.** "prices checked 21 Nov" comes from `scraped_at`; web rows say
