@@ -214,6 +214,8 @@ Out-of-stock products are hidden by default, unknown prices are hidden when a pr
 - `POST /api/suggest-store`: queues a domain in `store_candidates`.
 - The AI may cite only "[n]" from its list; the page drops other citations and renders all text with `textContent`.
 - Fonts (Noto Sans and Noto Sans Georgian, OFL) are bundled in `static/fonts/`.
+- **Landing page:** no query and no filters browses the whole catalog (most stores first), page by page.
+- **Side panel** ("Chat & history", right side; full screen on phones): the **Chat** tab continues the current search's conversation (a new typed search starts one; its first turn is the AI pick); a message goes to `GET /api/chat?thread=&message=&<filters>` (SSE: `request {text, history_id}` with the merged request, which the page shows as results, then the agent's events). The **History** tab lists `GET /api/history` (searches and chat turns, newest first, with the answer); a click repeats one with its filters; `DELETE /api/history[/{id}]`. History: `web/history.py`, table `search_history` in catalog.db (last 500 kept); `/api/search?record=true` saves a typed search, `/api/stream?thread=&history_id=` attaches the answer.
 - One line under the search box shows the agent's steps as they end ("Searched catalog: 14 found → Checked 5 prices live: 1 changed → Searched web: 3 found → Picked"); `fallback {reason}` makes it "Picked (simple pick …)".
 - Cards show a thumbnail on a light square tile (lazy, width/height set, alt = name, srcset 160/320), or the category's line icon.
 - A typed search or an example chip starts fresh: the category resets to All (brief 1.1); tested in a real browser (`tests/test_page.py`, headless Firefox, skipped without it).
@@ -237,7 +239,9 @@ Out-of-stock products are hidden by default, unknown prices are hidden when a pr
 
 ## Agent (M3, `src/higgs_agent/agent/`; tool loop built 2026-11-23)
 
-The user asked for a real agent with tools (2026-11-23): qwen3:8b decides when to search the web. This replaced the earlier plan of fixed nodes (parse_request -> search_catalog -> evaluate -> router -> recommend). Still to do for M3: `chat` with MemorySaver + `thread_id` (course `13_memory_saver.py`) and follow-ups like "anything cheaper?".
+The user asked for a real agent with tools (2026-11-23): qwen3:8b decides when to search the web. This replaced the earlier plan of fixed nodes (parse_request -> search_catalog -> evaluate -> router -> recommend).
+
+**Chat and memory** (2026-11-24): the graph is compiled with `MEMORY = MemorySaver()` and `thread_id` (course `13_memory_saver.py`); `run_agent(..., thread=, user_text=)`. A new turn sends only its new message; `found`/`checks` start over through `Reset(...)` (their reducers append otherwise); after each turn `remember_turn` replaces the turn's working messages (results list, tool calls) with two short ones ("what the user typed" / "the answer"), via `RemoveMessage` + `aupdate_state(as_node="answer")`, also after a fallback, so prompts stay small. `agent/chat.py`: `merge_request` turns a follow-up into the request by code (filler words dropped; details added; a new budget replaces the old; "cheaper"/"უფრო იაფი" = under the last pick's price; another kind of product = a new topic); `thread_memory` reads the thread's last request and pick. One-off questions (`ask`, a filter change) get a throwaway thread. Memory is in RAM (lost on restart).
 
 **Order of one question (brief part 6, 2026-11-23):** code does the fixed steps, the model the judgment:
 1. code: the catalog search (`toolbox.search`, the page's cached ranked list);
@@ -322,7 +326,7 @@ langchain, langchain-anthropic, langchain-ollama, requests, lxml, pyyaml, pydant
 | `regroup`: recompute cross-store groups (catalog/grouping.py) | done |
 | `web [--port N] [--open/--no-open]`: the parts finder web page (also `./run.sh web`) | done |
 | `ask "<request>"`: the agent; prints each tool call as it happens, then the pick and its link (also `./run.sh ask`) | done (2026-11-23) |
-| `chat`: multi-turn chat with memory; `/new` starts a new thread | M3 |
+| `chat`: multi-turn chat with memory; each message refines the last request; `/new` starts a new thread, `/quit` ends | done (2026-11-24) |
 | `eval [--semantic/--no-semantic]`: run `eval/queries.yaml`, write `eval/results.md` | done (search); agent metrics at M5 |
 
 ## Code comments (rules from the spec; follow in every file)
@@ -366,6 +370,8 @@ src/higgs_agent/
   scrapers/selectors.py      CSS-selector extraction for stores without JSON-LD
   scrapers/audit.py          store coverage audit (`higgs audit` -> docs/audit.md)
   web/timings.py             "usually about N s" (median of the last 20 AI answers)
+  web/history.py             search history (table search_history)
+  agent/chat.py              chat follow-ups merged into the last request; thread memory
   cli.py
 run.sh                       ./run.sh web (web page) or ./run.sh "<request>" [--ai] (CLI)
 config/synonyms.yaml         Georgian <-> English search synonyms (commented)
@@ -384,6 +390,6 @@ data/                        gitignored: catalog.db, raw/, chroma/, logs/
 |---|---|---|
 | M1 Generic scraper on pcshop.ge | `scrape --store pcshop.ge` fills the catalog, tests pass, `docs/stores.md` lists pcshop.ge | done, except the live LLM-fallback test, which waits for the API key |
 | M2 Search | `index` builds both indexes, exact part numbers rank first, fusion tests pass | done (hybrid search, eval) |
-| M3 LangGraph agent | `ask` returns grounded picks (fixture and real catalog); `chat` handles "anything cheaper?" | `ask` and the page's agent done (tool loop); `chat` to do |
+| M3 LangGraph agent | `ask` returns grounded picks (fixture and real catalog); `chat` handles "anything cheaper?" | done: `ask`, `chat` (CLI and the page's chat panel, MemorySaver memory, "cheaper" below the last pick) |
 | M4 Coverage | ee.ge, zoommer.ge and a component shop reported; web_search works | in progress: audit (docs/audit.md), itworks.ge and pclion.ge added (selectors), live checks; electroholic.ge (tRPC API) and veli.store (JS) open |
 | M5 Evaluation and demo | `eval` meets targets (0 hallucinated URLs, 0 budget violations, top-3 hit rate ≥ 0.8); README | |

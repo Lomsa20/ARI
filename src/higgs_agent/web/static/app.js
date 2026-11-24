@@ -38,6 +38,14 @@ const TEXT = {
     topShowing: (n, a, b) => `Top ${number(n)} matches, showing ${a}–${b}`,
     pagesLabel: "Pages", firstPage: "First page", prevPage: "Previous page", nextPage: "Next page",
     lastPage: "Last page", pageN: (n) => `Page ${n}`, pageOf: (p, n) => `Page ${p} of ${n}`,
+    sideOpen: "Chat & history", chatTab: "Chat", historyTab: "History", close: "Close",
+    chatHelp: "Tell the agent more and it refines your last search: “only MSI”, “cheaper?”, “under 1500”, “for gaming”.",
+    chatLabel: "Message to the agent", chatPlaceholder: "Add details…", send: "Send",
+    newChat: "New conversation", chatEmpty: "Search for something, then add details here. Or just ask.",
+    agentWorking: "Working…", openAt: (store) => `Open at ${store}`,
+    historyEmpty: "No searches yet.", clearHistory: "Clear history",
+    clearConfirm: "Delete the whole search history?", deleteEntry: "Delete this entry",
+    searchedFor: (q) => `Searched: ${q}`,
     searching: "Searching…",
     didYouMean: "Did you mean",
     over_budget: (p) => `Nothing under ${money(p.max)}. The cheapest matches cost from ${money(p.cheapest)}.`,
@@ -97,6 +105,14 @@ const TEXT = {
     topShowing: (n, a, b) => `საუკეთესო ${number(n)} შედეგი, ნაჩვენებია ${a}–${b}`,
     pagesLabel: "გვერდები", firstPage: "პირველი გვერდი", prevPage: "წინა გვერდი", nextPage: "შემდეგი გვერდი",
     lastPage: "ბოლო გვერდი", pageN: (n) => `გვერდი ${n}`, pageOf: (p, n) => `გვერდი ${p}, სულ ${n}`,
+    sideOpen: "ჩატი და ისტორია", chatTab: "ჩატი", historyTab: "ისტორია", close: "დახურვა",
+    chatHelp: "უთხარით აგენტს მეტი და ის დააზუსტებს თქვენს ბოლო ძიებას: „მხოლოდ MSI“, „უფრო იაფი?“, „1500 ლარამდე“, „თამაშებისთვის“.",
+    chatLabel: "შეტყობინება აგენტს", chatPlaceholder: "დაამატეთ დეტალები…", send: "გაგზავნა",
+    newChat: "ახალი საუბარი", chatEmpty: "მოძებნეთ რამე და აქ დაამატეთ დეტალები. ან უბრალოდ იკითხეთ.",
+    agentWorking: "მუშაობს…", openAt: (store) => `გახსნა: ${store}`,
+    historyEmpty: "ჯერ არაფერი მოგიძებნიათ.", clearHistory: "ისტორიის გასუფთავება",
+    clearConfirm: "წავშალოთ მთელი ძიების ისტორია?", deleteEntry: "ამ ჩანაწერის წაშლა",
+    searchedFor: (q) => `მოიძებნა: ${q}`,
     searching: "ძიება…",
     didYouMean: "ხომ არ გულისხმობდით",
     over_budget: (p) => `${money(p.max)}-მდე ვერაფერი მოიძებნა. ყველაზე იაფი შესაბამისი პროდუქტი ${money(p.cheapest)}-დან იწყება.`,
@@ -190,6 +206,9 @@ let last = null;          // the last /api/search answer (re-rendered on a langu
 let lastWeb = null;       // the last web event (re-rendered on a language switch)
 let stream = null;        // the open EventSource, closed when a new search starts
 let page = 1;             // the results page shown (1-based); kept in the URL as ?page=N
+let thread = null;        // the chat conversation (the server remembers it by this id)
+let chatLog = [];         // the chat panel's messages: {role, text, steps, link, running, error}
+let sideTab = "chat";     // the side panel's open tab: chat / history
 let aiTimer = null;       // interval updating "Writing… 12 s"
 let aiRefs = [];          // card ids in the order the AI numbered them ([1] = aiRefs[0])
 let aiText = "";          // the AI's answer
@@ -243,6 +262,8 @@ function setLanguage(next, remember = false) {
   if (lastWeb) renderWeb(lastWeb);
   renderStepLine();
   if (aiText) renderAiText();
+  renderChat();
+  if (!$("side").hidden && sideTab === "history") loadHistory();
 }
 
 // ===== Filters =====
@@ -316,7 +337,7 @@ function updateSortOptions() {
     to: the page to show; every new query, filter or sort starts at page 1 (the default).
     push: a page link was clicked, so the browser's back button should return here.
     fromHistory: back/forward restored this URL already; don't write a new entry. */
-async function search({ to = 1, push = false, fromHistory = false } = {}) {
+async function search({ to = 1, push = false, fromHistory = false, fresh = false, keepStream = false } = {}) {
   const pageChanged = to !== page;
   page = to;
   updateSortOptions();
@@ -324,17 +345,16 @@ async function search({ to = 1, push = false, fromHistory = false } = {}) {
   const url = params.toString() ? `?${params}` : location.pathname;
   if (!fromHistory) history[push ? "pushState" : "replaceState"](null, "", url);
   updateFilterCount();
-  if (stream) { stream.close(); stream = null; }   // also stops the model on the server
-  resetAi(); resetWeb();
-  if (!params.has("q") && ![...params.keys()].some((k) => k !== "sort" && k !== "page")) {
-    last = null; $("cards").replaceChildren(); $("empty").hidden = true; $("pager").hidden = true;
-    $("result-count").textContent = ""; $("message").hidden = true; $("did-you-mean").hidden = true;
-    return;
+  if (!keepStream) {  // a chat turn's stream feeds this search's AI panel: keep it
+    if (stream) { stream.close(); stream = null; }   // also stops the model on the server
+    resetAi(); resetWeb();
   }
+  // No query and no filters: browse the whole catalog (most stores first), page by page.
   $("result-count").textContent = t("searching");
   $("results").setAttribute("aria-busy", "true");
   try {
-    const response = await fetch(`/api/search?${params}`);
+    // record=true: a new search typed (or a chip, or a history entry) goes into the history.
+    const response = await fetch(`/api/search?${params}${fresh && params.has("q") ? "&record=true" : ""}`);
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     last = await response.json();
   } catch (e) {
@@ -353,7 +373,15 @@ async function search({ to = 1, push = false, fromHistory = false } = {}) {
   }
   renderResults(last);
   if ((push || fromHistory) && pageChanged) $("results").scrollIntoView({ block: "start" });
-  if (page === 1) openStream(params);  // the AI pick and web results belong to page 1
+  // The AI pick and web results belong to page 1 of a search (not to browsing). A new
+  // search starts a chat conversation (thread) and passes its history row, so the
+  // answer lands in both.
+  if (page === 1 && params.has("q") && !keepStream) {
+    const streamParams = new URLSearchParams(params);
+    if (fresh && thread) streamParams.set("thread", thread);
+    if (fresh && last.history_id) streamParams.set("history_id", String(last.history_id));
+    openStream(`/api/stream?${streamParams}`, fresh ? chatHooks() : {});
+  }
 }
 
 /** A new search from the search box or an example chip: start fresh. The category goes
@@ -362,7 +390,17 @@ async function search({ to = 1, push = false, fromHistory = false } = {}) {
     after this filters the new search as usual. */
 function freshSearch() {
   document.querySelectorAll('input[name="category"]').forEach((r) => { r.checked = r.value === ""; });
-  search();
+  beginSearch();
+}
+
+/** A new search the user asked for: a new chat conversation whose first turn is this
+    search (the chat panel shows it, and the agent's answer when it arrives). */
+function beginSearch() {
+  thread = newThread();
+  const q = $("q").value.trim();
+  chatLog = q ? [{ role: "user", text: q }, { role: "agent", running: true, steps: "" }] : [];
+  renderChat();
+  search({ fresh: true });
 }
 
 /** One line under the results bar; error=true makes it red. */
@@ -611,8 +649,8 @@ function priceChecked(offer) {
 
 // ===== Web results and the AI pick (server-sent events) =====
 /** Open /api/stream for this search and handle its events. */
-function openStream(params) {
-  stream = new EventSource(`/api/stream?${params}`);
+function openStream(url, hooks = {}) {
+  stream = new EventSource(url);
   const on = (name, handler) => stream.addEventListener(name, (e) => handler(JSON.parse(e.data)));
   on("web_start", () => { $("web-section").hidden = false; $("web-status").textContent = t("webSearching"); });
   on("web", (data) => { lastWeb = data; renderWeb(data); });
@@ -630,11 +668,22 @@ function openStream(params) {
     const step = aiSteps.find((s) => s.n === data.n);
     if (step) { step.done = data; renderStepLine(); }
   });
-  on("ai_done", (data) => { flow.picked = true; renderStepLine(); if (meta && data.ai_seconds) meta.ai_seconds = data.ai_seconds; aiRefs = data.refs || aiRefs; aiLink = data.link || null; aiText = data.text; finishAi(); });
-  on("ai_error", () => { aiText = ""; finishAi(t("aiUnavailable")); });
+  on("ai_done", (data) => {
+    flow.picked = true; renderStepLine();
+    if (meta && data.ai_seconds) meta.ai_seconds = data.ai_seconds;
+    aiRefs = data.refs || aiRefs; aiLink = data.link || null; aiText = data.text; finishAi();
+    if (hooks.done) hooks.done(data);
+  });
+  on("ai_error", () => { aiText = ""; finishAi(t("aiUnavailable")); if (hooks.error) hooks.error(); });
+  on("request", (data) => { if (hooks.request) hooks.request(data); });  // a chat turn's merged request
   on("done", () => { stream.close(); stream = null; });
   // A broken connection: stop retrying (EventSource would reconnect and re-run the model).
-  stream.onerror = () => { if (stream) { stream.close(); stream = null; } finishAi(aiRunning && !aiText ? t("aiUnavailable") : null); };
+  stream.onerror = () => {
+    if (stream) { stream.close(); stream = null; }
+    const failed = aiRunning && !aiText;
+    finishAi(failed ? t("aiUnavailable") : null);
+    if (failed && hooks.error) hooks.error();
+  };
 }
 
 /** The "From the web (not verified)" section. */
@@ -710,6 +759,8 @@ function renderStepLine() {
   else if (flow.live) parts.push(f.thinking);
   line.textContent = parts.join(" → ");
   line.hidden = !parts.length;
+  const bubble = runningBubble();  // the chat shows the same steps under its question
+  if (bubble && bubble.steps !== line.textContent) { bubble.steps = line.textContent; renderChat(); }
 }
 
 /** Mark the offers code checked live: "checked live just now" with the new price (and
@@ -797,6 +848,155 @@ function updateAiToggle() {
   $("ai-body").hidden = !open;
 }
 
+// ===== Chat with the agent, and the search history (the side panel) =====
+/** A new conversation id (the server keeps each thread's memory: agent/graph.py MEMORY). */
+function newThread() {
+  return window.crypto && crypto.randomUUID ? crypto.randomUUID() : `t${Date.now()}${Math.random()}`;
+}
+
+/** The chat's agent bubble still waiting for its answer, or null. */
+function runningBubble() {
+  for (let i = chatLog.length - 1; i >= 0; i--) if (chatLog[i].role === "agent" && chatLog[i].running) return chatLog[i];
+  return null;
+}
+
+/** What a stream tells the chat: the answer (or the failure) of its running bubble. */
+function chatHooks() {
+  return {
+    done: (data) => finishBubble({ text: data.text, link: data.link }),
+    error: () => finishBubble({ error: t("aiUnavailable") }),
+  };
+}
+
+function finishBubble(result) {
+  const bubble = runningBubble();
+  if (!bubble) return;
+  Object.assign(bubble, result, { running: false });
+  renderChat();
+}
+
+/** The conversation: the user's messages on the right, the agent's on the left (its steps,
+    then its answer without "[n]" citations, and a link to the store page). */
+function renderChat() {
+  const log = $("chat-log");
+  if (!chatLog.length) { log.replaceChildren(el("li", "chat-empty muted", t("chatEmpty"))); return; }
+  log.replaceChildren(...chatLog.map((b) => {
+    const item = el("li", `bubble ${b.role}`);
+    if (b.role === "user") { item.append(b.text); return item; }
+    if (b.steps) item.append(el("p", "bubble-steps", b.steps));
+    if (b.running) item.append(el("p", "bubble-text muted", t("agentWorking")));
+    else if (b.error) item.append(el("p", "bubble-text failed", b.error));
+    else {
+      item.append(el("p", "bubble-text", (b.text || "").replace(/\[\d+\]\s*/g, "")));
+      if (b.link && /^https?:\/\//.test(b.link.url)) {  // http(s) only, never "javascript:"
+        const a = el("a", "bubble-link", t("openAt")(b.link.store));
+        a.href = b.link.url; a.target = "_blank"; a.rel = "noopener noreferrer";
+        item.append(a);
+      }
+    }
+    return item;
+  }));
+  log.scrollTop = log.scrollHeight;
+}
+
+/** Send a chat message: it refines the conversation's last request on the server
+    (agent/chat.py), the page shows the results for the merged request, and the agent's
+    steps and answer arrive in the chat (and in the AI panel). */
+function sendChat(event) {
+  event.preventDefault();
+  const text = $("chat-input").value.trim();
+  if (!text || runningBubble()) return;  // one question at a time
+  $("chat-input").value = "";
+  if (!thread) thread = newThread();
+  chatLog.push({ role: "user", text }, { role: "agent", running: true, steps: "" });
+  renderChat();
+  if (stream) { stream.close(); stream = null; }
+  resetAi(); resetWeb();
+  const params = currentParams();
+  params.delete("q"); params.delete("page");
+  params.set("thread", thread); params.set("message", text);
+  openStream(`/api/chat?${params}`, {
+    ...chatHooks(),
+    // What is searched now: the page shows it (results only; this stream brings the AI).
+    request: (data) => { $("q").value = data.text; search({ keepStream: true }); },
+  });
+}
+
+/** Open or close the side panel, on the given tab. */
+function setSide(open, tab = sideTab) {
+  $("side").hidden = !open;
+  $("side-open").setAttribute("aria-expanded", String(open));
+  if (open) selectTab(tab);
+}
+
+function selectTab(tab) {
+  sideTab = tab;
+  for (const name of ["chat", "history"]) {
+    $(`tab-${name}`).setAttribute("aria-selected", String(name === tab));
+    $(`panel-${name}`).hidden = name !== tab;
+  }
+  if (tab === "history") loadHistory();
+  else { renderChat(); $("chat-input").focus(); }
+}
+
+/** "5 minutes ago" in the UI language. */
+function timeAgo(iso) {
+  const seconds = (Date.now() - Date.parse(iso)) / 1000;
+  const format = new Intl.RelativeTimeFormat(locale(), { numeric: "auto" });
+  if (seconds < 60) return format.format(-Math.round(seconds), "second");
+  if (seconds < 3600) return format.format(-Math.round(seconds / 60), "minute");
+  if (seconds < 86400) return format.format(-Math.round(seconds / 3600), "hour");
+  return format.format(-Math.round(seconds / 86400), "day");
+}
+
+/** The history list: each search (or chat message) with its time and the agent's answer;
+    a click repeats it with its filters, × deletes it. */
+async function loadHistory() {
+  const list = $("history-list");
+  let items;
+  try {
+    items = (await (await fetch("/api/history")).json()).items;
+  } catch (e) {
+    list.replaceChildren(el("li", "muted", t("serverDown")));
+    return;
+  }
+  $("history-clear").hidden = !items.length;
+  if (!items.length) { list.replaceChildren(el("li", "muted", t("historyEmpty"))); return; }
+  list.replaceChildren(...items.map((item) => {
+    const row = el("li", "history-item");
+    const open = el("button", "history-open");
+    open.type = "button";
+    open.append(el("span", "history-query", item.kind === "chat" && item.message ? item.message : item.query));
+    if (item.kind === "chat" && item.message && item.message !== item.query) open.append(el("span", "history-meta", t("searchedFor")(item.query)));
+    open.append(el("span", "history-meta", timeAgo(item.created_at)));
+    if (item.answer) open.append(el("span", "history-answer", item.answer.replace(/\[\d+\]\s*/g, "").slice(0, 160)));
+    open.addEventListener("click", () => repeatSearch(item.params));
+    const remove = el("button", "history-delete", "×");
+    remove.type = "button";
+    remove.setAttribute("aria-label", t("deleteEntry"));
+    remove.addEventListener("click", async () => {
+      await fetch(`/api/history/${item.id}`, { method: "DELETE" });
+      loadHistory();
+    });
+    row.append(open, remove);
+    return row;
+  }));
+}
+
+/** Run a history entry again, with the filters it had. */
+function repeatSearch(paramString) {
+  const params = new URLSearchParams(paramString);
+  history.pushState(null, "", `?${params}`);
+  formFromUrl(params);
+  beginSearch();
+}
+
+async function clearHistory() {
+  if (!window.confirm(t("clearConfirm"))) return;
+  await fetch("/api/history", { method: "DELETE" });
+  loadHistory();
+}
+
 // ===== "Know a store we're missing?" =====
 async function suggestStore(event) {
   event.preventDefault();
@@ -879,7 +1079,21 @@ async function init() {
     search({ to, fromHistory: true });
   });
 
-  if (params.toString()) search({ to: page, fromHistory: true });
+  // Side panel: chat and history.
+  $("side-open").addEventListener("click", () => setSide($("side").hidden));
+  $("side-close").addEventListener("click", () => setSide(false));
+  $("tab-chat").addEventListener("click", () => selectTab("chat"));
+  $("tab-history").addEventListener("click", () => selectTab("history"));
+  $("chat-form").addEventListener("submit", sendChat);
+  $("chat-input").addEventListener("keydown", (e) => {  // Enter sends, Shift+Enter is a new line
+    if (e.key === "Enter" && !e.shiftKey) sendChat(e);
+  });
+  $("chat-new").addEventListener("click", () => { thread = null; chatLog = []; renderChat(); $("chat-input").focus(); });
+  $("history-clear").addEventListener("click", clearHistory);
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("side").hidden) setSide(false); });
+
+  // Always show something: the URL's search, or the whole catalog to browse.
+  search({ to: page, fromHistory: true });
 }
 
 document.addEventListener("DOMContentLoaded", init);

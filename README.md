@@ -40,6 +40,7 @@ This starts the server at http://127.0.0.1:8765 (reachable from this computer on
 - **Results:** one card per product with a row per store; the cheapest store is highlighted. Each store name links to its product page, and each card says when its prices were checked.
 - **Filters:** category, price range, in stock only, store; sort by relevance or price.
 - **From the web (not verified):** appears when the AI agent searches the web, which it may do only when the catalog has fewer than 3 good matches (with the AI off: when it has none). Prices there come live from store pages.
+- **Chat & history** (button at the top right): keep talking to the agent about your search ("only MSI", "cheaper?", "under 1500"); the results follow. The History tab lists past searches with the agent's answers; click one to run it again.
 - **AI pick:** an agent with three tools (catalog search, web search, live price check), at most 3 calls per question, about 30-55 s on this computer. Each call is listed as it happens. The answer names one product as [n] (a link to its card, which gets an "AI pick" badge) and links its store page; the sentence is written by the app from the catalog and the store page, not by the model.
 - **ქა / EN:** switches the interface language.
 - **"Know a store we're missing?":** queues a domain for automatic vetting (`higgs discover`).
@@ -53,6 +54,7 @@ This starts the server at http://127.0.0.1:8765 (reachable from this computer on
 ./run.sh "BC547 transistor"            # exact part number first
 ./run.sh "cheap graphics card for gaming" --ai   # plus a short qwen3 recommendation
 ./run.sh ask "RTX 5060 under 2000 GEL"   # the agent: prints each tool call, then its pick
+higgs chat                                # talk to the agent; each message refines the last request
 ./run.sh "ESP32 devkit" --no-web       # catalog only
 ```
 

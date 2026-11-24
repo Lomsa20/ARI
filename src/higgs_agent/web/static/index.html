@@ -21,9 +21,14 @@
     <div class="header-inner">
       <div class="header-top">
         <h1 class="title" data-i18n="title">Parts finder</h1>
-        <div class="lang-switch" role="group" aria-label="Language">
-          <button type="button" data-lang="ka" aria-pressed="false">ქა</button>
-          <button type="button" data-lang="en" aria-pressed="true">EN</button>
+        <div class="header-actions">
+          <!-- Opens the side panel: chat with the agent, search history -->
+          <button type="button" class="side-button" id="side-open" aria-controls="side"
+                  aria-expanded="false" data-i18n="sideOpen">Chat &amp; history</button>
+          <div class="lang-switch" role="group" aria-label="Language">
+            <button type="button" data-lang="ka" aria-pressed="false">ქა</button>
+            <button type="button" data-lang="en" aria-pressed="true">EN</button>
+          </div>
         </div>
       </div>
       <form class="search-form" id="search-form" role="search">
@@ -141,5 +146,31 @@
   <footer class="site-footer">
     <p class="muted" data-i18n="footer">Prices come from the stores' pages; each shows when it was checked. Always confirm on the store's site before buying.</p>
   </footer>
+  <!-- ===== Side panel: chat with the agent, and the search history ===== -->
+  <aside class="side" id="side" aria-label="Chat and history" hidden>
+    <div class="side-head">
+      <div class="side-tabs" role="tablist">
+        <button type="button" role="tab" id="tab-chat" aria-selected="true" aria-controls="panel-chat"
+                data-i18n="chatTab">Chat</button>
+        <button type="button" role="tab" id="tab-history" aria-selected="false" aria-controls="panel-history"
+                data-i18n="historyTab">History</button>
+      </div>
+      <button type="button" class="link-button" id="side-close" data-i18n="close">Close</button>
+    </div>
+    <section class="side-panel" id="panel-chat" role="tabpanel" aria-labelledby="tab-chat">
+      <p class="muted" data-i18n="chatHelp">Tell the agent more and it refines your last search.</p>
+      <ol class="chat-log" id="chat-log" aria-live="polite"></ol>
+      <form class="chat-form" id="chat-form">
+        <label for="chat-input" class="visually-hidden" data-i18n="chatLabel">Message to the agent</label>
+        <textarea id="chat-input" rows="2" data-i18n-placeholder="chatPlaceholder" placeholder="Add details…"></textarea>
+        <button type="submit" class="search-button" data-i18n="send">Send</button>
+      </form>
+      <button type="button" class="link-button" id="chat-new" data-i18n="newChat">New conversation</button>
+    </section>
+    <section class="side-panel" id="panel-history" role="tabpanel" aria-labelledby="tab-history" hidden>
+      <ul class="history-list" id="history-list"></ul>
+      <button type="button" class="link-button" id="history-clear" data-i18n="clearHistory" hidden>Clear history</button>
+    </section>
+  </aside>
 </body>
 </html>

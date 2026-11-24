@@ -38,6 +38,8 @@ STOPWORDS = {
     "something", "anything", "thing", "things", "your", "our", "is", "it", "that", "this",
     "price", "prices", "gel", "lari", "please", "under", "below", "max", "up", "like",
     "და", "ან", "მინდა", "მჭირდება", "იაფი", "კარგი", "ფასი", "ფასები", "ლარი", "ლარამდე",
+    # chat words (agent/chat.py): "only", "show me", "მხოლოდ" (only), "მაჩვენე" (show me)
+    "only", "just", "show", "also", "instead", "მხოლოდ", "მაჩვენე", "კიდევ", "ასევე",
 }  # fmt: skip
 # Georgian endings removed before prefix matching, so "ლეპტოპი" (a laptop) also finds
 # "ლეპტოპის" (of a laptop) and "ლეპტოპები" (laptops). Longest first.

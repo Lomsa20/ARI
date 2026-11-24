@@ -35,6 +35,7 @@ from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import urlencode
 
 from fastapi import FastAPI, Query, Request
 from fastapi.responses import FileResponse, StreamingResponse
@@ -42,6 +43,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
+from higgs_agent.agent.chat import merge_request, thread_memory
 from higgs_agent.agent.graph import AGENT_MAX_TOKENS, run_agent
 from higgs_agent.agent.live import Live, check_live
 from higgs_agent.agent.tools import CHECK_TIMEOUT_S, Found, Toolbox
@@ -63,6 +65,7 @@ from higgs_agent.scrapers.http import Page, PoliteClient
 from higgs_agent.search.hybrid import HybridResult, VectorSearch, hybrid_search
 from higgs_agent.search.keyword import Filters, filter_sql, parse_request
 from higgs_agent.search.web import WebSearchUnavailable, search_web
+from higgs_agent.web import history
 from higgs_agent.web.timings import PickTimes
 
 log = logging.getLogger(__name__)
@@ -374,6 +377,7 @@ def create_app(
         in_stock: bool = True,
         sort: Literal["relevance", "price", "stores"] = "relevance",
         page: int = 1,
+        record: bool = False,
     ) -> dict[str, Any]:
         """One page of catalog results, grouped into cards, with the totals the page
         needs for "Showing 25-48 of 2,832" and the page links. The search itself blocks
@@ -381,6 +385,12 @@ def create_app(
         filters = filters_from(category, store, min_price, max_price, in_stock)
         found = await run_in_threadpool(search_page, q, filters, sort, page)
         result = found.result
+        # A new search typed (or a chip, or a history entry): saved in the search history
+        # (web/history.py), with the filters, so it can be repeated from there.
+        history_id = None
+        if record and q.strip():
+            params = page_params(q, category, store, min_price, max_price, in_stock, sort)
+            history_id = history.add(connect(), q.strip(), params)
         # Each card's picture: the largest thumbnailed image among its stores' offers.
         images = best_images(
             connect(), [[o.image_url or "" for o in c.offers] for c in found.cards]
@@ -399,6 +409,7 @@ def create_app(
             "page_size": RESULT_LIMIT,
             "total": found.total,
             "top": found.top,  # total counts only the top-ranked matches
+            "history_id": history_id,  # its search-history row (the answer is added later)
         }
 
     # ----- Web results and the AI pick, streamed -----
@@ -413,10 +424,14 @@ def create_app(
         in_stock: bool = True,
         sort: Literal["relevance", "price", "stores"] = "relevance",
         ai: bool = True,
+        thread: str | None = None,
+        history_id: int | None = None,
     ) -> StreamingResponse:
-        """Server-sent events for the slow parts (see module docstring)."""
+        """Server-sent events for the slow parts (see module docstring). thread: the chat
+        conversation a new search starts (the chat panel continues it); history_id: the
+        search-history row that gets the agent's answer."""
         filters = filters_from(category, store, min_price, max_price, in_stock)
-        events = _events(request, q, filters, sort, ai)
+        events = _events(request, q, filters, sort, ai, thread=thread, history_id=history_id)
         # X-Accel-Buffering: no stops proxies (if any) from holding events back.
         return StreamingResponse(
             events,
@@ -446,7 +461,15 @@ def create_app(
         return check_live(products)
 
     async def _events(
-        request: Request, q: str, filters: Filters, sort: str, ai: bool
+        request: Request,
+        q: str,
+        filters: Filters,
+        sort: str,
+        ai: bool,
+        *,
+        thread: str | None = None,
+        history_id: int | None = None,
+        user_text: str | None = None,
     ) -> AsyncIterator[str]:
         """The event stream: the agent's steps and answer; or, without the AI, web results
         when the catalog has no good match. Then "done"."""
@@ -462,7 +485,8 @@ def create_app(
         started = time.monotonic()  # timed for the "usually about N s" hint
         web_searched = False
         try:
-            agent = run_agent(q, llm=make_llm(), toolbox=toolbox_for(filters), live=live_check)
+            agent = run_agent(q, llm=make_llm(), toolbox=toolbox_for(filters), live=live_check,
+                              thread=thread, user_text=user_text)  # fmt: skip
             async for step in agent:
                 if await request.is_disconnected():
                     return  # a new search replaced this one: closing the stream stops the agent
@@ -471,6 +495,8 @@ def create_app(
                     if name == "ai_done":  # a full answer: its time counts for the hint
                         times.add(time.monotonic() - started)
                         data["ai_seconds"] = round(times.median())
+                        if history_id:  # the answer goes into the search history too
+                            history.set_answer(connect(), history_id, data["text"])
                     yield _event(name, data)
         except Exception as e:  # noqa: BLE001 - Ollama down / model missing: say so
             log.info("agent failed: %s", e)
@@ -503,6 +529,58 @@ def create_app(
         except WebSearchUnavailable as e:
             yield _event("web", {"status": "unavailable", "reason": str(e)})
 
+    # ----- Chat with the agent (the side panel) -----
+    @app.get("/api/chat")
+    async def chat(
+        request: Request,
+        thread: str,
+        message: str,
+        category: list[str] = Query(default=[]),  # noqa: B008
+        store: list[str] = Query(default=[]),  # noqa: B008
+        min_price: float | None = None,
+        max_price: float | None = None,
+        in_stock: bool = True,
+        sort: Literal["relevance", "price", "stores"] = "relevance",
+    ) -> StreamingResponse:
+        """One chat turn as server-sent events. The message refines the thread's last
+        request (agent/chat.py: details added, a new budget, "cheaper", or a new topic);
+        "request" says what is searched (the page shows those results), then the agent's
+        events as for /api/stream, with the thread's memory. Saved in the history."""
+        filters = filters_from(category, store, min_price, max_price, in_stock)
+
+        async def turn() -> AsyncIterator[str]:
+            """The merged request, then the agent's events."""
+            merged = merge_request(await thread_memory(thread), message)
+            params = page_params(merged, category, store, min_price, max_price, in_stock, sort)
+            row = history.add(
+                connect(), merged, params, kind="chat", thread=thread, message=message
+            )
+            yield _event("request", {"text": merged, "history_id": row})
+            async for event in _events(request, merged, filters, sort, True, thread=thread,
+                                       history_id=row, user_text=message):  # fmt: skip
+                yield event
+
+        return StreamingResponse(
+            turn(), media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )  # fmt: skip
+
+    # ----- Search history -----
+    @app.get("/api/history")
+    def history_list(limit: int = 50) -> dict[str, Any]:
+        """The newest searches and chat turns (web/history.py)."""
+        return {"items": history.recent(connect(), min(max(limit, 1), 200))}
+
+    @app.delete("/api/history")
+    def history_clear() -> dict[str, int]:
+        """Delete the whole history."""
+        return {"deleted": history.delete(connect())}
+
+    @app.delete("/api/history/{row_id}")
+    def history_delete(row_id: int) -> dict[str, int]:
+        """Delete one entry."""
+        return {"deleted": history.delete(connect(), row_id)}
+
     # ----- "Know a store we're missing?" -----
     @app.post("/api/suggest-store")
     def suggest_store(body: StoreSuggestion) -> dict[str, str]:
@@ -517,6 +595,30 @@ def create_app(
         return {"status": "queued" if added else "already_queued", "domain": domain}
 
     return app
+
+
+def page_params(
+    q: str,
+    category: list[str],
+    store: list[str],
+    min_price: float | None,
+    max_price: float | None,
+    in_stock: bool,
+    sort: str,
+) -> str:
+    """The page's URL parameters for a search (what the history repeats), without the
+    defaults, like the page writes them."""
+    pairs: list[tuple[str, Any]] = [("q", q)] + [("category", c) for c in category]
+    pairs += [("store", s) for s in store]
+    if min_price is not None:
+        pairs.append(("min_price", f"{min_price:g}"))
+    if max_price is not None:
+        pairs.append(("max_price", f"{max_price:g}"))
+    if not in_stock:
+        pairs.append(("in_stock", "false"))
+    if sort != "relevance":
+        pairs.append(("sort", sort))
+    return urlencode(pairs)
 
 
 def agent_events(step: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:

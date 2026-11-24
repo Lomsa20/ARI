@@ -42,17 +42,25 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import operator
 import re
 import time
+import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, replace
 from functools import cache
 from typing import Annotated, Any, Literal, TypedDict
 
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.messages import (
+    AIMessage,
+    AnyMessage,
+    HumanMessage,
+    RemoveMessage,
+    SystemMessage,
+    ToolMessage,
+)
 from langchain_core.runnables import RunnableConfig
+from langgraph.checkpoint.memory import MemorySaver
 from langgraph.config import get_stream_writer
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
@@ -117,9 +125,27 @@ class AgentFallback(Exception):
 
 
 # ===== State =====
-def _merge(old: dict[int, Check], new: dict[int, Check]) -> dict[int, Check]:
-    """Reducer for `checks`: a later page read of the same product replaces the earlier."""
-    return {**old, **new}
+@dataclass
+class Reset:
+    """A new turn's value for a list or dict field: it replaces what the field held.
+
+    `found` and `checks` collect within one question (their reducers add); in a chat the
+    checkpointer restores them for the next turn, so a new turn sends Reset(...) instead
+    of letting the old products leak into it.
+    """
+
+    value: Any
+
+
+def _add_found(old: list[Found], new: list[Found] | Reset) -> list[Found]:
+    """Reducer for `found`: append the newly listed products; Reset starts over."""
+    return list(new.value) if isinstance(new, Reset) else old + new
+
+
+def _merge(old: dict[int, Check], new: dict[int, Check] | Reset) -> dict[int, Check]:
+    """Reducer for `checks`: a later page read of the same product replaces the earlier;
+    Reset starts over."""
+    return dict(new.value) if isinstance(new, Reset) else {**old, **new}
 
 
 @dataclass
@@ -137,13 +163,15 @@ class AgentState(TypedDict):
     """Everything the agent knows during one question.
 
     Reducers: add_messages appends the conversation (course 1_tool_calling_agent.py);
-    operator.add appends newly listed products; _merge adds page reads. The other fields
-    are plain values that each update replaces.
+    _add_found appends newly listed products; _merge adds page reads (both start over on
+    Reset, for a new chat turn). The other fields are plain values that each update
+    replaces. With the checkpointer (MEMORY, by thread_id) the state outlives one question:
+    the conversation is kept, compacted to what was asked and answered (remember_turn).
     """
 
     messages: Annotated[list[AnyMessage], add_messages]
     request: str  # the user's words (reply language, part numbers asked for)
-    found: Annotated[list[Found], operator.add]  # every product listed to the model, in order
+    found: Annotated[list[Found], _add_found]  # every product listed this turn, in order
     checks: Annotated[dict[int, Check], _merge]  # found index -> store page read now
     calls: int  # tool calls so far, refused ones too (capped at MAX_TOOL_CALLS)
     rounds: int  # model calls so far
@@ -480,6 +508,12 @@ def _needs_guard(state: AgentState, config: RunnableConfig) -> bool:
 
 
 # ===== Graph =====
+# The conversations: LangGraph saves each thread's state here after every step (course
+# 10. LangGraph/13_memory_saver.py). In RAM, so chats end when the server restarts; the
+# search history (web/history.py) is what is kept on disk.
+MEMORY = MemorySaver()
+
+
 @cache
 def build_graph():  # returns LangGraph's compiled graph
     """Compile the graph once (see the module docstring for the flow)."""
@@ -502,7 +536,7 @@ def build_graph():  # returns LangGraph's compiled graph
         "tools", after_tools, {"agent": "agent", "guard": "guard", "answer": "answer"}
     )
     graph.add_edge("answer", END)  # one recommendation per question
-    return graph.compile()
+    return graph.compile(checkpointer=MEMORY)  # thread_id in the config = one conversation
 
 
 def budget_answer(pick: budget_rule.BudgetPick, request: str, found: list[Found]) -> Answer:
@@ -536,13 +570,17 @@ async def run_agent(
     toolbox: Toolbox,
     time_limit: float = LOOP_TIMEOUT_S,
     live: Any = check_live,
+    thread: str | None = None,
+    user_text: str | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """Answer one question, yielding the events of the module docstring as they happen.
 
     The user's own budget is parsed by code ("under 2000 GEL", "2000 ლარამდე", "$700";
     never by the model) and becomes a filter: the model's max_price can only lower it.
-    live: the live-check function (tests pass a fake). Side effects: catalog searches,
-    page fetches, model calls, at most one web search.
+    live: the live-check function (tests pass a fake). thread: the conversation (chat)
+    this question belongs to; None = a one-off question. user_text: what the user typed,
+    when `request` is the chat's merged request (agent/chat.py). Side effects: catalog
+    searches, page fetches, model calls, at most one web search; the thread's memory.
     """
     limit = parse_request(request).max_price
     if limit is not None and toolbox.base_filters.max_price is None:
@@ -583,19 +621,33 @@ async def run_agent(
             pick_now.live_urls = {u for u, x in by_url.items() if x.check.read}
 
     # ----- Step 3: the model loop, with a time limit -----
+    graph = build_graph()
     config: RunnableConfig = {
-        "configurable": {"llm": llm, "toolbox": toolbox},  # read by the nodes; tests pass stubs
+        "configurable": {
+            "llm": llm, "toolbox": toolbox,  # read by the nodes; tests pass stubs
+            # One conversation per thread_id (course 13_memory_saver.py); a one-off
+            # question gets a thread of its own.
+            "thread_id": thread or f"once-{uuid.uuid4().hex}",
+        },
         "recursion_limit": RECURSION_LIMIT,
-    }
+    }  # fmt: skip
     state = initial_state(request, toolbox.base_filters.max_price, found=found, checks=checks,
                           good=good, budget=pick_now)  # fmt: skip
+    intro = state["messages"][-1]
+    intro.id = f"intro-{uuid.uuid4().hex}"  # this turn's messages start here (remember_turn)
+    earlier = (await graph.aget_state(config)).values.get("messages")
+    if earlier:
+        # A chat's next turn: the checkpointer has the system prompt and the earlier turns;
+        # send only the new message, and start this turn's lists over.
+        state["messages"] = [intro]
+        state["found"], state["checks"] = Reset(state["found"]), Reset(state["checks"])
     queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
 
     async def pump() -> None:
         """Run the graph and pass its events on (stream_mode="custom": what the nodes
         send through get_stream_writer()). Its own task, so the time limit can stop it."""
         try:
-            async for event in build_graph().astream(state, config, stream_mode="custom"):
+            async for event in graph.astream(state, config, stream_mode="custom"):
                 await queue.put(("event", event))
             await queue.put(("done", None))
         except AgentFallback as e:
@@ -606,6 +658,7 @@ async def run_agent(
     task = asyncio.create_task(pump())
     deadline = time.monotonic() + time_limit
     stop: str | None = None
+    answered: Answer | None = None
     try:
         while True:
             try:
@@ -616,9 +669,11 @@ async def run_agent(
                 stop = f"the model loop passed {time_limit:g} s"
                 break
             if kind == "event":
+                if value["type"] == "answer":
+                    answered = value["answer"]
                 yield value
             elif kind == "done":
-                return
+                break
             elif kind == "fallback":
                 stop = value
                 break
@@ -626,6 +681,10 @@ async def run_agent(
                 raise value
     finally:
         task.cancel()  # stops the model if it is still thinking (a new search, the limit)
+
+    if stop is None and answered is not None:
+        await remember_turn(graph, config, intro.id, user_text or request, request, answered)
+        return
 
     # ----- Fallback: the fixed pipeline answers -----
     yield {"type": "fallback", "reason": stop}
@@ -645,4 +704,27 @@ async def run_agent(
         else:
             text = picked.text if picked else TEMPLATES[language_of(request)]["none_fits"]
             answer_ = Answer(text, picked.reason if picked else "none_fits", None, None, False)
+    await remember_turn(graph, config, intro.id, user_text or request, request, answer_)
     yield {"type": "answer", "answer": answer_, "found": found}
+
+
+async def remember_turn(
+    graph: Any, config: RunnableConfig, intro_id: str, user_text: str, request: str, answer: Answer
+) -> None:
+    """Keep this turn in the thread's memory as what was asked and what was answered.
+
+    The turn's working messages (the results list, tool calls and their results) are
+    removed with RemoveMessage (add_messages deletes them) and replaced by two short
+    ones, so the next turn's prompt stays small: the model reads ~35-40 tokens/s on the
+    laptop CPU, and Ollama's context is 4,096 tokens. Also after a fallback, whose answer
+    came from outside the graph. Side effect: updates the checkpointer's state.
+    """
+    messages = (await graph.aget_state(config)).values.get("messages", [])
+    start = next((i for i, m in enumerate(messages) if m.id == intro_id), len(messages))
+    update: list[Any] = [RemoveMessage(id=m.id) for m in messages[start:]]
+    if not any(isinstance(m, SystemMessage) for m in messages[:start]):
+        update.insert(0, SystemMessage(AGENT_PROMPT))  # stopped before the first step
+    update += [HumanMessage(user_text), AIMessage(answer.text)]
+    await graph.aupdate_state(
+        config, {"messages": update, "request": request, "answer": answer}, as_node="answer"
+    )

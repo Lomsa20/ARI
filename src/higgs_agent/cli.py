@@ -16,6 +16,7 @@ Commands so far (more arrive with later milestones):
   web         start the parts finder web page (FastAPI, http://127.0.0.1:8765)
   find        search the catalog for a request, fall back to the web, show a table (demo)
   ask         ask the agent: it searches, maybe the web, checks the price, recommends one
+  chat        talk to the agent: each message refines the last request (/new, /quit)
   fixture     save a product page as a regression-test fixture (development helper)
 
 Built with typer: each function below is a command, and its parameters become options.
@@ -439,6 +440,43 @@ def find(
         typer.echo(ai_recommendation(request, result.products))
 
 
+def _echo_agent_event(event: dict) -> None:
+    """Print one agent event (agent/graph.py run_agent) as a short line, for ask and chat."""
+    from higgs_agent.agent.tools import describe
+
+    kind = event["type"]
+    if kind == "catalog":  # code's catalog search
+        typer.echo(
+            f"  catalog: {event['total']} found, {event['good']} good ({event['seconds']:.1f} s)"
+        )
+    elif kind == "live":  # code's live check of the top results
+        live = event["results"]
+        read = sum(x.check.read for x in live)
+        changed = [
+            f"{x.product.store} {x.product.price_gel:g} -> {x.check.price:g}"
+            for x in live
+            if x.changed
+        ]
+        typer.echo(
+            f"  live prices: {read}/{len(live)} read, changed: {changed or 'none'} ({event['seconds']:.1f} s)"
+        )
+    elif kind == "fallback":
+        typer.echo(f"  fallback to the simple pick: {event['reason']}")
+    elif kind == "model":
+        typer.echo(f"  (model {event['seconds']:.1f} s)")
+    elif kind == "tool_start":
+        args = ", ".join(f"{k}={v!r}" for k, v in event["args"].items() if v is not None)
+        by = " [by the app]" if event["by"] == "code" else ""
+        typer.echo(f"  {event['n']}. {event['name']}({args}){by}")
+    elif kind == "tool_done":
+        typer.echo(f"     -> {describe(event)} ({event['seconds']:.1f} s)")
+    elif kind == "answer":
+        result = event["answer"]
+        typer.echo("\n" + result.text)
+        if result.product is not None:
+            typer.echo(result.product.url)
+
+
 @app.command()
 def ask(
     request: Annotated[str, typer.Argument(help='What you need, e.g. "RTX 5060 under 2000 GEL"')],
@@ -451,43 +489,14 @@ def ask(
     printed as it happens, then the recommendation with its link."""
     _setup_logging(verbose, quiet_console=True)
     from higgs_agent.agent.graph import AGENT_MAX_TOKENS, run_agent  # loads LangGraph
-    from higgs_agent.agent.tools import default_toolbox, describe
+    from higgs_agent.agent.tools import default_toolbox
 
     async def run() -> None:
         """Consume the agent's events and print them."""
         started = time.monotonic()
         llm = make_local_llm(num_predict=AGENT_MAX_TOKENS)
         async for event in run_agent(request, llm=llm, toolbox=default_toolbox(web_enabled=web)):
-            if event["type"] == "catalog":  # code's catalog search
-                typer.echo(
-                    f"  catalog: {event['total']} found, {event['good']} good ({event['seconds']:.1f} s)"
-                )
-            elif event["type"] == "live":  # code's live check of the top results
-                live = event["results"]
-                read = sum(x.check.read for x in live)
-                changed = [
-                    f"{x.product.store} {x.product.price_gel:g} -> {x.check.price:g}"
-                    for x in live
-                    if x.changed
-                ]
-                typer.echo(
-                    f"  live prices: {read}/{len(live)} read, changed: {changed or 'none'} ({event['seconds']:.1f} s)"
-                )
-            elif event["type"] == "fallback":
-                typer.echo(f"  fallback to the simple pick: {event['reason']}")
-            elif event["type"] == "model":
-                typer.echo(f"  (model {event['seconds']:.1f} s)")
-            elif event["type"] == "tool_start":
-                args = ", ".join(f"{k}={v!r}" for k, v in event["args"].items() if v is not None)
-                by = " [by the app]" if event["by"] == "code" else ""
-                typer.echo(f"  {event['n']}. {event['name']}({args}){by}")
-            elif event["type"] == "tool_done":
-                typer.echo(f"     -> {describe(event)} ({event['seconds']:.1f} s)")
-            elif event["type"] == "answer":
-                result = event["answer"]
-                typer.echo("\n" + result.text)
-                if result.product is not None:
-                    typer.echo(result.product.url)
+            _echo_agent_event(event)
         typer.echo(f"\n({time.monotonic() - started:.1f} s)")
 
     try:
@@ -497,6 +506,61 @@ def ask(
 
         typer.echo(ai_unavailable(e))
         raise typer.Exit(1) from e
+
+
+@app.command()
+def chat(
+    web: Annotated[
+        bool, typer.Option("--web/--no-web", help="Let the agent search the web")
+    ] = WEB_SEARCH_ENABLED,
+    verbose: bool = False,
+) -> None:
+    """Talk to the agent. Each message refines the last request ("only MSI", "cheaper?",
+    "under 1500"; agent/chat.py), with the conversation's memory (MemorySaver by
+    thread_id). /new starts a new conversation, /quit (or Ctrl+D) ends."""
+    _setup_logging(verbose, quiet_console=True)
+    import uuid
+
+    from higgs_agent.agent.chat import merge_request, thread_memory
+    from higgs_agent.agent.graph import AGENT_MAX_TOKENS, run_agent
+    from higgs_agent.agent.tools import default_toolbox
+
+    llm = make_local_llm(num_predict=AGENT_MAX_TOKENS)
+    toolbox = default_toolbox(web_enabled=web)
+
+    async def turn(thread: str, message: str) -> None:
+        """One message: the merged request, then the agent's steps and answer."""
+        request = merge_request(await thread_memory(thread), message)
+        typer.echo(f"  searching: {request}")
+        async for event in run_agent(
+            request, llm=llm, toolbox=toolbox, thread=thread, user_text=message
+        ):
+            _echo_agent_event(event)
+
+    thread = uuid.uuid4().hex
+    typer.echo("Ask for a product, then add details. /new = new conversation, /quit = end.")
+    loop = asyncio.new_event_loop()  # one loop for the whole chat (the memory lives in-process)
+    try:
+        while True:
+            try:
+                message = input("\nyou> ").strip()
+            except EOFError:
+                break
+            if message in ("/quit", "/exit"):
+                break
+            if message == "/new":
+                thread = uuid.uuid4().hex
+                typer.echo("  new conversation")
+                continue
+            if message:
+                try:
+                    loop.run_until_complete(turn(thread, message))
+                except Exception as e:  # noqa: BLE001 - Ollama down: say so, keep chatting
+                    from higgs_agent.ai_pick import ai_unavailable
+
+                    typer.echo(ai_unavailable(e))
+    finally:
+        loop.close()
 
 
 @app.command()

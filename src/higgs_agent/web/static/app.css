@@ -365,3 +365,68 @@ h1, h2, h3, p { margin: 0; }
   .progress-bar { animation: none; width: 100%; opacity: 0.5; }
   * { scroll-behavior: auto !important; }
 }
+
+/* ===== Side panel: chat with the agent, search history ===== */
+.header-actions { display: flex; align-items: center; gap: 10px; }
+.side-button {
+  min-height: 40px; padding: 0 14px; border: 2px solid var(--on-header); border-radius: 999px;
+  background: transparent; color: var(--on-header); font-weight: 600; cursor: pointer;
+}
+.side-button[aria-expanded="true"] { background: var(--on-header); color: var(--header); }
+/* Slides over the results from the right; the full screen on a phone. */
+.side {
+  position: fixed; top: 0; right: 0; bottom: 0; width: min(420px, 100vw); z-index: 50;
+  display: flex; flex-direction: column; background: var(--surface);
+  border-left: 1px solid var(--border); box-shadow: -8px 0 24px rgba(0, 0, 0, 0.18);
+}
+.side[hidden] { display: none; }
+.side-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 8px 16px; border-bottom: 1px solid var(--border);
+}
+.side-tabs { display: flex; }
+.side-tabs button {
+  min-height: 44px; padding: 0 12px; border: 0; border-bottom: 3px solid transparent;
+  background: none; color: var(--muted); font-weight: 600; cursor: pointer;
+}
+.side-tabs button[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--accent); }
+.side-panel { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; padding: 12px 16px; }
+.side-panel[hidden] { display: none; }
+/* The conversation scrolls; the message box stays at the bottom. */
+.chat-log {
+  flex: 1; min-height: 0; overflow-y: auto; list-style: none; margin: 0; padding: 0;
+  display: flex; flex-direction: column; gap: 10px;
+}
+.chat-empty { margin: auto 0; text-align: center; }
+.bubble { max-width: 92%; padding: 10px 12px; border-radius: 12px; overflow-wrap: anywhere; }
+.bubble.user { align-self: flex-end; background: var(--accent); color: var(--on-accent); }
+.bubble.agent { align-self: flex-start; background: var(--page); border: 1px solid var(--border); }
+.bubble-steps { font-size: 13px; color: var(--muted); }
+.bubble-text { margin-top: 4px; }
+.bubble-text.failed { color: var(--alert); }
+.bubble-link { display: inline-block; margin-top: 6px; color: var(--accent); }
+.chat-form { display: flex; gap: 8px; align-items: stretch; }
+.chat-form textarea {
+  flex: 1; min-height: 44px; resize: vertical; padding: 8px 10px; border: 1px solid var(--border);
+  border-radius: 8px; background: var(--surface); color: var(--ink);
+}
+.history-list { flex: 1; min-height: 0; overflow-y: auto; list-style: none; margin: 0; padding: 0; }
+.history-item { display: flex; align-items: flex-start; gap: 4px; border-bottom: 1px solid var(--border); }
+.history-open {
+  flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; padding: 10px 4px;
+  border: 0; background: none; color: inherit; text-align: left; cursor: pointer;
+}
+.history-open:hover .history-query { text-decoration: underline; }
+.history-query { font-weight: 600; overflow-wrap: anywhere; }
+.history-meta, .history-answer { font-size: 13px; color: var(--muted); }
+.history-delete {
+  min-width: 44px; min-height: 44px; border: 0; background: none; color: var(--muted);
+  font-size: 20px; cursor: pointer;
+}
+.history-delete:hover { color: var(--alert); }
+@media (max-width: 720px) {
+  .side { width: 100vw; border-left: 0; }  /* phones: the whole screen */
+  .side-button { min-height: 36px; padding: 0 10px; font-size: 14px; }
+  .header-actions { gap: 6px; }
+}
+

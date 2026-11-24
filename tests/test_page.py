@@ -107,7 +107,10 @@ def wait_for(browser, condition, timeout: float = 10):
 
 def card_names(browser) -> list[str]:
     """The names on the result cards, in order."""
-    return [h.text for h in browser.find_elements(By.CSS_SELECTOR, "#cards .card h3")]
+    # One script call: the cards may be re-rendered between finding and reading them.
+    return browser.execute_script(
+        "return [...document.querySelectorAll('#cards .card h3')].map((e) => e.innerText)"
+    )
 
 
 # ===== Part 1.1: a new search starts fresh =====
@@ -229,3 +232,56 @@ def test_steps_line_and_live_prices(site, browser):
     assert "was 1,500 ₾" in changed.text and "1,450 ₾" in changed.text
     tags = [t.text for t in browser.find_elements(By.CSS_SELECTOR, ".tag.live")]
     assert tags.count("checked live just now") == 1 and tags.count("couldn't check live") == 4
+
+
+# ===== The landing page, chat and history =====
+def test_the_landing_page_shows_the_whole_catalog(site, browser):
+    """No search yet: the catalog to browse (most stores first), not an empty page."""
+    browser.set_window_size(1280, 1000)
+    browser.get(f"{site}/")
+    wait_for(browser, lambda b: header(b).startswith("Showing 1–24 of "))
+    assert len(card_names(browser)) == 24
+
+
+def test_chat_refines_the_search_and_history_repeats_it(site, browser):
+    """A search starts a conversation: the panel shows it and the agent's answer. A chat
+    message refines it ("request": the search box and results follow), and both are in
+    the history, where a click repeats them."""
+    browser.set_window_size(1280, 1000)
+    browser.get(f"{site}/")
+    box = browser.find_element(By.ID, "q")
+    box.clear()
+    box.send_keys("RTX")
+    browser.find_element(By.CSS_SELECTOR, "#search-form button[type=submit]").click()
+    browser.find_element(By.ID, "side-open").click()
+    # Read the texts in one script: the chat re-renders while the answer streams in, so
+    # element references would go stale between finding and reading them.
+    bubbles = lambda b: b.execute_script(
+        "return [...document.querySelectorAll('#chat-log .bubble')].map((e) => e.innerText)"
+    )
+    # The answer arrives: steps, the sentence (no "[1]"), and the store link.
+    wait_for(browser, lambda b: len(bubbles(b)) == 2 and "Open at pcshop.ge" in bubbles(b)[1])
+    assert "→ Picked" in bubbles(browser)[1] and "[1]" not in bubbles(browser)[1]
+    assert bubbles(browser)[0] == "RTX"
+
+    chat = browser.find_element(By.ID, "chat-input")
+    chat.send_keys("under 1520")
+    browser.find_element(By.CSS_SELECTOR, "#chat-form button[type=submit]").click()
+    wait_for(browser, lambda b: len(bubbles(b)) == 4 and "Working" not in bubbles(b)[3])
+    assert browser.find_element(By.ID, "q").get_attribute("value") == "RTX under 1520"
+    wait_for(browser, lambda b: header(b) == "Showing 1–21 of 21")  # GPUs at 1,500-1,520
+
+    browser.find_element(By.ID, "tab-history").click()
+    queries = lambda b: b.execute_script(
+        "return [...document.querySelectorAll('#history-list .history-query')].map((e) => e.innerText)"
+    )
+    wait_for(browser, lambda b: queries(b)[:2] == ["under 1520", "RTX"])
+    browser.find_elements(By.CSS_SELECTOR, "#history-list .history-open")[1].click()
+    wait_for(
+        browser,
+        lambda b: (
+            b.find_element(By.ID, "q").get_attribute("value") == "RTX" and "q=RTX" in b.current_url
+        ),
+    )
+    browser.find_element(By.ID, "side-close").click()
+    assert not browser.find_element(By.ID, "side").is_displayed()
