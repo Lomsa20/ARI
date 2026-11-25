@@ -1,13 +1,15 @@
 <!doctype html>
 <!--
   The parts finder page (docs/redesign-spec.md). One HTML file for three screens:
-    Home     /             big search, example queries, how it works
-    Results  /?q=...       the agent's pick, ranked matches, refine chat
-    Browse   /browse?q=... plain search and filters, no agent (no LLM call)
+    Home     /                big search, example queries, how it works
+    Chat     /?q=... /?c=...  the agent's answers as a conversation (q starts one, c is a
+                              stored one), with the conversations in a sidebar
+    Browse   /browse?q=...    plain search and filters, no agent (no LLM call)
   app.js reads the address, sets body[data-view], and app.css shows only that screen's
-  parts (.only-home, .only-app, .only-results, .only-browse). Texts come from the TEXT
-  table in app.js (every data-i18n element), in English or Georgian.
-  Served by src/higgs_agent/web/app.py; no build step, nothing from the internet.
+  parts (.only-home, .only-chat, .only-browse; the site header and footer belong to Home
+  and Browse). Texts come from the TEXT table in app.js (every data-i18n element), in
+  English or Georgian. Served by src/higgs_agent/web/app.py; no build step, nothing from
+  the internet.
 -->
 <html lang="en">
 <head>
@@ -34,19 +36,23 @@
     <symbol id="i-arrow-right" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
     <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
     <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h12M4 17h16"/></symbol>
+    <symbol id="i-pencil" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4"/></symbol>
     <symbol id="i-chip" viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="1.5"/><path d="M10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4"/></symbol>
   </svg>
 
   <a class="skip-link" href="#main" data-i18n="skip">Skip to content</a>
 
-  <!-- ===== Header: logo, compact search (not on Home), nav, language ===== -->
+  <!-- ===== Header (Home and Browse): logo, compact search (Browse), nav, language ===== -->
   <header class="site-header">
     <div class="header-inner">
       <a class="logo" href="/" data-nav>
         <span class="logo-mark" aria-hidden="true"><svg class="icon"><use href="#i-chip"/></svg></span>
         <span class="logo-text" data-i18n="title">Parts finder</span>
       </a>
-      <form class="search header-search not-home" id="header-search" role="search">
+      <form class="search header-search only-browse" id="header-search" role="search">
         <label for="hq" class="visually-hidden" data-i18n="searchLabel">What do you need?</label>
         <div class="search-box">
           <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
@@ -56,12 +62,12 @@
         <button type="submit" class="btn btn-accent" data-i18n="search">Search</button>
       </form>
       <!-- Phones: opens the filters as a sheet -->
-      <button type="button" class="icon-btn filters-open not-home" id="filters-open"
+      <button type="button" class="icon-btn filters-open only-browse" id="filters-open"
               aria-controls="filters-col" aria-expanded="false" data-i18n-aria="filters">
         <svg class="icon" aria-hidden="true"><use href="#i-sliders"/></svg>
       </button>
       <nav class="nav" data-i18n-aria="navLabel">
-        <a class="nav-link not-browse" href="/browse" data-nav id="nav-browse">
+        <a class="nav-link only-home" href="/browse" data-nav id="nav-browse">
           <svg class="icon" aria-hidden="true"><use href="#i-grid"/></svg>
           <span class="nav-label" data-i18n="browseCatalog">Browse catalog</span>
         </a>
@@ -113,11 +119,10 @@
       </ol>
     </section>
 
-    <!-- ===== Results and Browse ===== -->
-    <div class="app only-app">
+    <!-- ===== Browse ===== -->
+    <div class="app only-browse">
       <p class="dym" id="did-you-mean" hidden></p>
-
-      <div class="browse-head only-browse">
+      <div class="browse-head">
         <div>
           <h1 data-i18n="browseTitle">Browse the catalog</h1>
           <p data-i18n="browseSub"></p>
@@ -164,9 +169,7 @@
               <button type="button" class="link-btn" id="more-stores" aria-expanded="false" hidden></button>
             </fieldset>
             <div class="toggle-box">
-              <label class="option only-results"><input type="checkbox" id="live-only">
-                <span class="name" data-i18n="liveOnly">Only prices checked live</span></label>
-              <label class="option only-browse"><input type="checkbox" id="in-stock" checked>
+              <label class="option"><input type="checkbox" id="in-stock" checked>
                 <span class="name" data-i18n="inStockOnly">In stock only</span></label>
             </div>
             <button type="button" class="btn btn-accent sheet-only filters-done" id="filters-done"
@@ -174,10 +177,8 @@
           </form>
         </aside>
 
-        <!-- Main column: pick card (Results), count and sort, rows or cards, more -->
+        <!-- Count and sort, cards or rows, "Show more" -->
         <div class="main-col" id="results">
-          <section class="pick only-results" id="pick" aria-labelledby="pick-label" hidden></section>
-          <p class="visually-hidden" id="announce" aria-live="polite"></p>
           <div class="toolbar">
             <div>
               <h2 id="result-count" aria-live="polite"></h2>
@@ -186,14 +187,14 @@
             <div class="tools">
               <label class="sort"><span data-i18n="sortBy">Sort by</span>
                 <select id="sort">
-                  <option value="relevance" data-i18n="relevance">Best match</option>
+                  <option value="relevance" data-i18n="relevance">Relevance</option>
                   <option value="price" data-i18n="priceLowHigh">Price: low to high</option>
                   <option value="price_desc" data-i18n="priceHighLow">Price: high to low</option>
                   <option value="newest" data-i18n="newest">Newest</option>
                   <option value="stores" data-i18n="mostStores">Most stores</option>
                 </select>
               </label>
-              <div class="view-toggle only-browse" role="group" data-i18n-aria="layout">
+              <div class="view-toggle" role="group" data-i18n-aria="layout">
                 <button type="button" data-layout="grid" aria-pressed="true" data-i18n-aria="gridView">
                   <svg class="icon" aria-hidden="true"><use href="#i-grid"/></svg></button>
                 <button type="button" data-layout="list" aria-pressed="false" data-i18n-aria="listView">
@@ -207,56 +208,71 @@
             <button type="button" class="btn" id="load-more"></button>
           </div>
           <div class="empty panel" id="empty" hidden></div>
-          <section class="web-section only-results" id="web-section" aria-labelledby="web-title" hidden>
-            <h2 id="web-title" data-i18n="fromWeb">From the web (not verified)</h2>
-            <p class="note" id="web-status" aria-live="polite"></p>
-            <ul class="rows" id="web-rows"></ul>
-          </section>
         </div>
+      </div>
+    </div>
 
-        <!-- Refine chat (Results): a column on wide screens, a bottom bar on phones -->
-        <aside class="chat-col panel chat only-results" id="chat" data-i18n-aria="chatLabel">
-          <div class="chat-head">
-            <div class="tabs" role="tablist">
-              <button type="button" class="tab" role="tab" id="tab-refine" aria-selected="true"
-                      aria-controls="panel-refine" data-i18n="refineTab">Refine</button>
-              <button type="button" class="tab" role="tab" id="tab-history" aria-selected="false"
-                      aria-controls="panel-history" tabindex="-1" data-i18n="history">History</button>
-            </div>
-            <div class="chat-head-actions">
-              <button type="button" class="link-btn" id="chat-new" data-i18n="newChat">New chat</button>
-              <button type="button" class="icon-btn sheet-only" id="chat-close" data-i18n-aria="close">
-                <svg class="icon" aria-hidden="true"><use href="#i-x"/></svg>
-              </button>
-            </div>
+    <!-- ===== Chat: conversations on the left, the conversation on the right ===== -->
+    <div class="chat-app only-chat" id="chat-app">
+      <aside class="sidebar" id="sidebar" data-i18n-aria="conversations">
+        <div class="side-top">
+          <a class="logo" href="/" data-nav>
+            <span class="logo-mark" aria-hidden="true"><svg class="icon"><use href="#i-chip"/></svg></span>
+            <span class="logo-text" data-i18n="title">Parts finder</span>
+          </a>
+          <button type="button" class="icon-btn ghost sheet-only" id="menu-close" data-i18n-aria="close">
+            <svg class="icon" aria-hidden="true"><use href="#i-x"/></svg>
+          </button>
+        </div>
+        <a class="btn new-chat" href="/" data-nav>
+          <svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg><span data-i18n="newChat">New chat</span>
+        </a>
+        <a class="side-link" href="/browse" data-nav>
+          <svg class="icon" aria-hidden="true"><use href="#i-grid"/></svg><span data-i18n="browseCatalog">Browse catalog</span>
+        </a>
+        <nav class="conversations" id="conversations" data-i18n-aria="conversations"></nav>
+        <div class="side-foot">
+          <span class="model-name" id="model-name"></span>
+          <div class="lang-toggle" role="group" data-i18n-aria="language">
+            <button type="button" data-lang="ka" lang="ka" aria-pressed="false">ქარ</button>
+            <button type="button" data-lang="en" lang="en" aria-pressed="true">EN</button>
           </div>
-          <div class="chat-body">
-            <section id="panel-refine" role="tabpanel" aria-labelledby="tab-refine">
-              <p class="chat-help" data-i18n="chatHelp"></p>
-              <ol class="chat-log" id="chat-log"></ol>
-            </section>
-            <section id="panel-history" role="tabpanel" aria-labelledby="tab-history" hidden>
-              <ul class="history-list" id="history-list"></ul>
-              <button type="button" class="link-btn" id="history-clear" data-i18n="clearHistory" hidden>Clear history</button>
-            </section>
-          </div>
-          <div class="chat-foot">
-            <button type="button" class="link-btn chat-expand" id="chat-expand" aria-controls="chat" aria-expanded="false"></button>
-            <div class="quick" id="quick-chips"></div>
-            <form class="chat-form" id="chat-form">
-              <label for="chat-input" class="visually-hidden" data-i18n="chatLabel">Message to the agent</label>
-              <textarea id="chat-input" rows="2" data-i18n-placeholder="chatPlaceholder"></textarea>
-              <button type="submit" class="send" data-i18n-aria="send">
-                <svg class="icon" aria-hidden="true"><use href="#i-arrow-up"/></svg>
-              </button>
-            </form>
-          </div>
-        </aside>
+        </div>
+      </aside>
+      <div class="chat-main">
+        <header class="chat-top">
+          <button type="button" class="icon-btn ghost menu-btn" id="menu-open" aria-controls="sidebar"
+                  aria-expanded="false" data-i18n-aria="conversations">
+            <svg class="icon" aria-hidden="true"><use href="#i-menu"/></svg>
+          </button>
+          <h1 class="chat-title" id="chat-title"></h1>
+          <a class="nav-link open-browse" id="open-browse" href="/browse">
+            <svg class="icon" aria-hidden="true"><use href="#i-grid"/></svg><span data-i18n="openInBrowse">Open in Browse</span>
+          </a>
+          <a class="icon-btn ghost new-btn" href="/" data-nav data-i18n-aria="newChat">
+            <svg class="icon" aria-hidden="true"><use href="#i-pencil"/></svg>
+          </a>
+        </header>
+        <div class="thread" id="thread">
+          <ol class="turns" id="turns"></ol>
+        </div>
+        <div class="composer-wrap">
+          <div class="bottom-options" id="bottom-options"></div>
+          <form class="composer" id="composer">
+            <label for="chat-input" class="visually-hidden" data-i18n="chatLabel">Message the agent</label>
+            <textarea id="chat-input" rows="1"></textarea>
+            <button type="submit" class="send" data-i18n-aria="send">
+              <svg class="icon" aria-hidden="true"><use href="#i-arrow-up"/></svg>
+            </button>
+          </form>
+          <p class="disclaimer" data-i18n="disclaimer"></p>
+        </div>
+        <p class="visually-hidden" id="announce" aria-live="polite"></p>
       </div>
     </div>
   </main>
 
-  <!-- ===== Footer: the disclaimer and "Know a store we're missing?" ===== -->
+  <!-- ===== Footer (Home and Browse): the disclaimer and "Know a store we're missing?" ===== -->
   <footer class="site-footer">
     <div class="footer-inner">
       <p class="footer-note" data-i18n="footer"></p>
@@ -273,7 +289,7 @@
     </div>
   </footer>
 
-  <!-- ===== History drawer (Home and Browse; on Results the chat column has a tab) ===== -->
+  <!-- ===== History drawer (Home and Browse): the conversations ===== -->
   <div class="backdrop" id="backdrop" hidden></div>
   <aside class="drawer" id="history-drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title" hidden>
     <div class="drawer-head">

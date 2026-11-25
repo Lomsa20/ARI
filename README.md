@@ -39,10 +39,10 @@ This starts the server at http://127.0.0.1:8765 (reachable from this computer on
 The page has three screens:
 
 - **Home** (`/`): describe what you need, or click an example. Budgets in the request work in both languages: "under 2000 GEL", "2000 ლარამდე".
-- **Results** (`/?q=…`): the agent's pick on a dark card (photo, store, price, the reason, a cheaper or best-value alternative, and every step it took), then the ranked matches, then a refine chat. The agent (qwen3 on this computer, about 20-40 s) searches the catalog, checks the top prices live on the store pages, may search the web when the catalog has fewer than 3 good matches, and picks one; the sentence is written by the app from the catalog and the store page, not by the model.
+- **Chat** (`/?q=…`): the agent as a conversation (qwen3 on this computer, about 20-40 s per answer). It searches the catalog, checks the top prices live on the store pages, may search the web when the catalog has fewer than 3 good matches, and picks one: the answer names it, with a card for the pick and one for a cheaper or best-value alternative, and every step it took (click the steps line to unfold it). The sentence is written by the app from the catalog and the store page, not by the model.
+  - Follow up in the box at the bottom: "cheaper?", "only MSI", "what about a laptop". What carried over shows as chips you can remove; when nothing fits every constraint, the agent shows the two closest options and asks which matters more.
   - A green dot means the price was read on the store's page just now; a hollow ring and a grey price mean it is the catalog price from the last scrape (or a web result, not verified).
-  - **Refine** (right column; a bar at the bottom on phones): "Cheaper?", "Under 1300 ₾", "only MSI"… the results follow. **History** lists past searches with the agent's answers; click one to run it again.
-  - **Filters:** category (with counts for this query), price range, store, "Only prices checked live"; sort by best match, price or most stores. **Load more** adds 24 at a time.
+  - The sidebar lists your conversations (Today / Yesterday / Earlier); each reopens as it was. "Open in Browse" and "See all N matches" show every match in Browse.
 - **Browse** (`/browse`): plain search and filters, instant, with no AI: every category, "In stock only", sort by price (both ways) or newest, grid or list. "Ask the agent" sends the same search to Results.
 - **ქარ / EN:** switches the interface language.
 - **"Know a store we're missing?":** queues a domain for automatic vetting (`higgs discover`).

@@ -126,16 +126,30 @@ def text(browser, element_id: str) -> str:
 
 
 def view(browser) -> str:
-    """The screen shown: home, results or browse (body[data-view])."""
+    """The screen shown: home, chat or browse (body[data-view])."""
     return browser.execute_script("return document.body.dataset.view")
 
 
-def pick_done(browser) -> bool:
-    """The agent's pick card has its answer (not "Working…")."""
+def answered(browser, turns: int = 1) -> bool:
+    """The chat has `turns` turns and none is still being answered."""
     return browser.execute_script(
-        "return !!document.querySelector('#pick .pick-name, #pick .pick-text')"
-        " && !document.querySelector('#pick .progress')"
+        "const all = document.querySelectorAll('#turns .turn');"
+        "return all.length === arguments[0] && !document.querySelector('#turns .turn.running')"
+        " && !!all[all.length - 1].querySelector('.answer');",
+        turns,
     )
+
+
+def turn_texts(browser) -> list[dict]:
+    """Each chat turn's user message, folded steps line, answer and card labels."""
+    return browser.execute_script("""
+        return [...document.querySelectorAll('#turns .turn')].map((t) => ({
+          user: t.querySelector('.msg-user').innerText,
+          summary: t.querySelector('.steps-summary').innerText,
+          answer: (t.querySelector('.answer') || {}).innerText || '',
+          cards: [...t.querySelectorAll('.pcard-label')].map((e) => e.innerText),
+          chips: [...t.querySelectorAll('.cchip')].map((e) => [e.innerText, e.classList.contains('new')]),
+        }))""")
 
 
 def search_in(browser, box_id: str, query: str) -> None:
@@ -148,8 +162,8 @@ def search_in(browser, box_id: str, query: str) -> None:
 
 # ===== Home (docs/redesign-spec.md) =====
 def test_home_example_chips_ask_the_agent(site, browser):
-    """Home shows the hero and the 8 example chips, no results; a chip opens Results for
-    its query (in the address bar), and the agent's pick card fills in."""
+    """Home shows the hero and the 8 example chips, no results; a chip starts a chat
+    conversation (its own address, ?c=<thread>) and the agent answers with its pick."""
     browser.set_window_size(1280, 1000)
     browser.get(f"{site}/")
     chips = lambda b: b.execute_script(
@@ -159,9 +173,11 @@ def test_home_example_chips_ask_the_agent(site, browser):
     assert view(browser) == "home" and not names(browser)
     index = chips(browser).index("HDMI კაბელი")
     browser.find_elements(By.CSS_SELECTOR, "#home-chips .chip")[index].click()
-    wait_for(browser, lambda b: view(b) == "results" and "q=HDMI" in b.current_url)
-    wait_for(browser, pick_done)
-    assert all("HDMI" in n for n in names(browser))
+    wait_for(browser, lambda b: view(b) == "chat" and "?c=" in b.current_url)
+    wait_for(browser, answered)
+    turn = turn_texts(browser)[0]
+    assert turn["user"] == "HDMI კაბელი" and "HDMI" in turn["answer"]
+    assert turn["cards"][0] == "Cheapest fit"  # code proved it: the cheapest cable in stock
 
 
 # ===== Browse: plain search, filters, Load more, no LLM =====
@@ -207,7 +223,7 @@ def test_load_more_adds_the_next_page(site, browser):
 
 def test_browse_never_calls_the_model(site, browser):
     """Browse is plain search: searching, sorting (price high to low) and the grid/list
-    toggle make no model; no pick card."""
+    toggle make no model."""
     from selenium.webdriver.support.ui import Select
 
     before = len(LLM_CALLS)
@@ -222,97 +238,92 @@ def test_browse_never_calls_the_model(site, browser):
     browser.find_element(By.CSS_SELECTOR, '.view-toggle [data-layout="grid"]').click()
     time.sleep(0.5)  # a stream, if one were opened, would have made a model by now
     assert len(LLM_CALLS) == before
-    assert not browser.find_element(By.ID, "pick").is_displayed()
+    assert view(browser) == "browse"  # and no chat turn was started
 
 
-# ===== Results: the pick card, live prices, the chat =====
-def test_pick_card_steps_and_price_markers(site, browser):
-    """The pick card fills in its steps; offers code checked live get the filled green dot
-    (a changed price shows the old one), the others a hollow ring and a muted price."""
+# ===== The chat (redesign 2): steps, cards, chips, stored conversations =====
+def test_chat_steps_cards_and_price_markers(site, browser):
+    """An answer: its steps folded into one line (a click unfolds them), its sentence with
+    the pick's name in bold, the pick's card (ink border) with a live price marker (its
+    page was read: a filled green dot), and "See all N matches" leading to Browse."""
     browser.set_window_size(1280, 1000)
-    browser.get(f"{site}/?q=RTX&sort=price")
-    wait_for(browser, pick_done)
-    steps = text(browser, "pick-more")
-    assert "Catalog · 60 found" in steps and "5 prices checked live · 1 changed" in steps
-    assert steps.rstrip().endswith("Picked")
-    assert browser.find_element(By.CSS_SELECTOR, "#pick .btn-light").text.startswith(
-        "Open at pcshop.ge"
-    )
-    markers = browser.execute_script("""
-        return [...document.querySelectorAll('#rows .row-meta .marker')].map((m) => {
-          const dot = getComputedStyle(m, '::before');
-          return [m.className, m.innerText, dot.backgroundColor, dot.borderTopStyle];
-        })""")
-    live = [m for m in markers if m[0] == "marker live"]
-    failed = [m for m in markers if m[1].startswith("Couldn")]
-    assert len(live) == 1 and live[0][2] == "rgb(21, 128, 61)"  # filled --live dot
-    assert len(failed) == 4 and all(m[3] == "solid" and m[2] == "rgba(0, 0, 0, 0)" for m in failed)
-    first = browser.execute_script("return document.querySelector('#rows .row-price').innerText")
-    assert "1,450.00 ₾" in first and "was 1,500.00 ₾" in first
-    muted = browser.execute_script(
-        "return getComputedStyle(document.querySelectorAll('#rows .row-price')[1]).color"
-    )
-    assert muted == "rgb(95, 102, 115)"  # --text-3: a not-verified price is muted
+    browser.get(f"{site}/?q=RTX")
+    wait_for(browser, answered)
+    turn = turn_texts(browser)[0]
+    assert turn["summary"].startswith("Searched catalog · 60 found · 5 prices checked live")
+    browser.find_element(By.CSS_SELECTOR, ".steps-summary").click()
+    steps = browser.execute_script("return document.querySelector('.steps-detail').innerText")
+    assert "5 prices checked live · 1 changed" in steps and steps.rstrip().endswith("Picked")
+    bold = browser.execute_script("return document.querySelector('.answer strong').innerText")
+    best = browser.execute_script("""
+        const card = document.querySelector('.pcard.best');
+        const dot = getComputedStyle(card.querySelector('.marker'), '::before');
+        return [card.querySelector('.pcard-name').innerText, card.querySelector('.marker').className,
+                dot.backgroundColor, getComputedStyle(card).borderTopColor];""")
+    assert best[0] == bold and best[1] == "marker live" and best[2] == "rgb(21, 128, 61)"
+    assert best[3] == "rgb(17, 19, 24)"  # the ink border (1.5px; drawn as 1px on a 1x screen)
+    browser.find_element(By.CSS_SELECTOR, ".see-all").click()
+    wait_for(browser, lambda b: view(b) == "browse" and "q=RTX" in b.current_url)
 
 
-def test_chat_refines_the_search_and_history_repeats_it(site, browser):
-    """A search starts a conversation: the chat shows it and the agent's answer, with
-    quick refinements. A message refines it (the search box and rows follow), and both
-    are in the History tab, where a click repeats them."""
+def test_follow_ups_chips_and_reopening_a_conversation(site, browser):
+    """A follow-up merges into the last request; its chips say what carried over (the
+    budget) and what is new; removing a chip asks again without it. The conversation is
+    in the sidebar, and reloading its address shows the stored turns without asking the
+    agent again."""
     browser.set_window_size(1280, 1000)
     browser.get(f"{site}/")
-    search_in(browser, "home-q", "RTX")
-    bubbles = lambda b: b.execute_script(
-        "return [...document.querySelectorAll('#chat-log .bubble')].map((e) => e.innerText)"
+    search_in(browser, "home-q", "RTX under 1600")
+    wait_for(browser, answered)
+    composer = browser.find_element(By.ID, "chat-input")
+    composer.send_keys("only MSI", Keys.ENTER)
+    wait_for(browser, lambda b: answered(b, 2))
+    second = turn_texts(browser)[1]
+    assert second["chips"] == [["RTX MSI", False], ["≤ 1,600 ₾", False]]
+    # Remove the budget chip: a third turn searches the rest as it is.
+    browser.find_element(
+        By.CSS_SELECTOR, '#turn-1 .cchip button[aria-label="Remove ≤ 1,600 ₾"]'
+    ).click()
+    wait_for(browser, lambda b: answered(b, 3))
+    assert turn_texts(browser)[2]["user"] == "Without ≤ 1,600 ₾"
+    titles = browser.execute_script(
+        "return [...document.querySelectorAll('#conversations .conv-link')].map((e) => [e.innerText, e.getAttribute('aria-current')])"
     )
-    wait_for(browser, lambda b: len(bubbles(b)) == 2 and "Open at pcshop.ge" in bubbles(b)[1])
-    assert "Picked" in bubbles(browser)[1] and "[1]" not in bubbles(browser)[1]
-    assert bubbles(browser)[0] == "RTX"
-    quick = browser.execute_script(
-        "return [...document.querySelectorAll('#quick-chips .chip')].map((e) => e.innerText)"
-    )
-    assert quick[0] == "Cheaper?" and quick[1].startswith("Under ")
-
-    chat = browser.find_element(By.ID, "chat-input")
-    chat.send_keys("under 1520")
-    browser.find_element(By.CSS_SELECTOR, "#chat-form button[type=submit]").click()
-    wait_for(browser, lambda b: len(bubbles(b)) == 4 and "Working" not in bubbles(b)[3])
-    assert browser.find_element(By.ID, "hq").get_attribute("value") == "RTX under 1520"
-    wait_for(browser, lambda b: text(b, "showing") == "Showing 1–21 of 21")  # GPUs at 1,500-1,520
-
-    browser.find_element(By.ID, "tab-history").click()
-    queries = lambda b: b.execute_script(
-        "return [...document.querySelectorAll('#history-list .history-query')].map((e) => e.innerText)"
-    )
-    wait_for(browser, lambda b: queries(b)[:2] == ["under 1520", "RTX"])
-    browser.find_elements(By.CSS_SELECTOR, "#history-list .history-open")[1].click()
-    wait_for(
-        browser,
-        lambda b: (
-            b.find_element(By.ID, "hq").get_attribute("value") == "RTX" and "q=RTX" in b.current_url
-        ),
-    )
+    assert ["RTX", "page"] in titles  # the open conversation, marked
+    before = len(LLM_CALLS)
+    browser.refresh()
+    wait_for(browser, lambda b: answered(b, 3))
+    assert [t["user"] for t in turn_texts(browser)] == [
+        "RTX under 1600",
+        "only MSI",
+        "Without ≤ 1,600 ₾",
+    ]
+    assert len(LLM_CALLS) == before  # stored: no agent run on reload
+    href = browser.find_element(By.ID, "open-browse").get_attribute("href")
+    assert href.endswith("/browse?q=RTX+MSI")
 
 
-def test_history_drawer_outside_results(site, browser):
-    """On Browse, History opens a drawer (focus on its close button); Escape closes it and
-    returns the focus to the History button."""
+def test_history_drawer_outside_the_chat(site, browser):
+    """On Browse, History opens a drawer of conversations (focus on its close button);
+    Escape closes it and returns the focus to the History button."""
     browser.set_window_size(1280, 1000)
     browser.get(f"{site}/browse")
     wait_for(browser, lambda b: names(b))
     browser.find_element(By.ID, "nav-history").click()
     wait_for(browser, lambda b: b.find_element(By.ID, "history-drawer").is_displayed())
     assert browser.switch_to.active_element.get_attribute("id") == "drawer-close"
+    wait_for(browser, lambda b: b.find_elements(By.CSS_SELECTOR, "#drawer-list .history-open"))
     browser.switch_to.active_element.send_keys(Keys.ESCAPE)
     assert not browser.find_element(By.ID, "history-drawer").is_displayed()
     assert browser.switch_to.active_element.get_attribute("id") == "nav-history"
 
 
 # ===== The spec's "Done when" =====
-def test_phone_layout_filter_sheet_and_refine_bar(site, browser):
-    """Below 640px: no sideways scroll, 44px targets in the header, the filters open as a
-    sheet (Escape closes it), and the refine chat is a bar fixed to the bottom. (500px is
-    the narrowest window headless Firefox makes; the true 390px check is done by hand.)"""
+def test_phone_layout_filter_sheet_and_conversation_sheet(site, browser):
+    """Below 640px: no sideways scroll, 44px targets in the header, Browse's filters open
+    as a sheet (Escape closes it), and the chat's sidebar hides behind the menu button.
+    (500px is the narrowest window headless Firefox makes; the true 390px check loads the
+    page in a 390px frame: scratchpad shots.py.)"""
     browser.set_window_size(500, 900)
     try:
         browser.get(f"{site}/browse?q=HDMI")
@@ -333,13 +344,13 @@ def test_phone_layout_filter_sheet_and_refine_bar(site, browser):
         assert not browser.find_element(By.ID, "filters-col").is_displayed()
 
         browser.get(f"{site}/?q=HDMI")
-        wait_for(browser, pick_done)
-        assert (
-            browser.execute_script(
-                "return getComputedStyle(document.getElementById('chat')).position"
-            )
-            == "fixed"
-        )
+        wait_for(browser, answered)
+        assert not browser.find_element(By.ID, "sidebar").is_displayed()
+        browser.find_element(By.ID, "menu-open").click()
+        wait_for(browser, lambda b: b.find_element(By.ID, "sidebar").is_displayed())
+        assert browser.switch_to.active_element.get_attribute("id") == "menu-close"
+        browser.switch_to.active_element.send_keys(Keys.ESCAPE)
+        wait_for(browser, lambda b: not b.find_element(By.ID, "sidebar").is_displayed())
     finally:
         browser.set_window_size(1280, 1000)
 

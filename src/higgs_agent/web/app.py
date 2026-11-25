@@ -13,6 +13,9 @@ Endpoints:
                             results (web_start, web), its answer (ai_done) or ai_error,
                             then "done". Without the AI, only web results, and only when
                             the catalog has no good match.
+  GET  /api/chat            one chat turn (server-sent events): the merged request with
+                            its chips, then the agent's events; the result is stored
+  GET  /api/conversations   the chat's conversations (sidebar); /{thread}: one's turns
   POST /api/suggest-store   "Know a store we're missing?": queue a domain for vetting
 
 Why two requests: catalog results take ~0.1 s, the agent 20-45 s on a laptop CPU (more
@@ -47,7 +50,8 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from higgs_agent.agent.chat import merge_request, thread_memory
+from higgs_agent.agent.chat import Memory, constraints, merge_request, thread_memory
+from higgs_agent.agent.clarify import clarify
 from higgs_agent.agent.graph import AGENT_MAX_TOKENS, Answer, run_agent
 from higgs_agent.agent.live import Live, check_live
 from higgs_agent.agent.tools import CHECK_TIMEOUT_S, Found, Toolbox
@@ -507,6 +511,36 @@ def create_app(
             new_store=lambda domain: db.add_candidate(connect(), domain, "agent web search"),
         )
 
+    def clarify_json(q: str, budget: BudgetPick | None, filters: Filters) -> dict[str, Any] | None:
+        """agent/clarify.py's options for the page (products as cards), or None.
+        Blocking (one catalog search): runs in a worker thread."""
+
+        def good_matches(query: str) -> list[Product]:
+            """The good matches of the page's ranked search, one product per card."""
+            result, cards, _capped = ranked(query, filters, "relevance")
+            return [c.best for c in cards] if result.good else []
+
+        found = clarify(q, budget, good_matches)
+        if found is None:
+            return None
+        for key in ("keep_terms", "keep_budget"):
+            product = found[key]
+            found[key] = product_json(product, thumb_of(product)) if product else None
+        return found
+
+    async def memory_of(thread: str) -> Memory:
+        """The thread's last request and pick price: from the agent's memory (RAM), else
+        from the stored conversation (after a server restart the RAM is empty)."""
+        memory = await thread_memory(thread)
+        if memory.request:
+            return memory
+        turns = history.turns_of(connect(), thread)
+        if not turns:
+            return memory
+        last = turns[-1]
+        pick = (last["result"] or {}).get("pick") or {}
+        return Memory(last["query"], pick.get("price"))
+
     def thumb_of(product: Product) -> dict[str, str] | None:
         """A product's local thumbnails (160 and 320 px), or None (the category icon)."""
         image = best_images(connect(), [[product.image_url or ""]])[0]
@@ -529,9 +563,11 @@ def create_app(
         thread: str | None = None,
         history_id: int | None = None,
         user_text: str | None = None,
+        chips: list[dict[str, Any]] | None = None,
     ) -> AsyncIterator[str]:
         """The event stream: the agent's steps and answer; or, without the AI, web results
-        when the catalog has no good match. Then "done"."""
+        when the catalog has no good match. Then "done". chips: the request's chips as
+        the chat's "request" event sent them (default: worked out from q and user_text)."""
         if not (ai and q.strip()):
             async for event in _web_fallback(q, filters, sort):
                 yield event
@@ -543,6 +579,10 @@ def create_app(
         yield _event("ai_start", {"refs": []})
         started = time.monotonic()  # timed for the "usually about N s" hint
         web_searched = False
+        # A compact trace of the steps, kept with the stored chat turn, so a reopened
+        # conversation shows them as they were: catalog counts, the live check (with the
+        # pages read, for the price markers), each tool call, and whether the loop stopped.
+        trace: dict[str, Any] = {"catalog": None, "live": None, "tools": [], "fallback": False}
         try:
             agent = run_agent(q, llm=make_llm(), toolbox=toolbox_for(filters), live=live_check,
                               thread=thread, user_text=user_text)  # fmt: skip
@@ -550,12 +590,19 @@ def create_app(
                 if await request.is_disconnected():
                     return  # a new search replaced this one: closing the stream stops the agent
                 web_searched = web_searched or step.get("name") == "search_web"
+                options = None
+                if step["type"] == "answer":
+                    # Nothing fits a computer's budget: the two closest and a question.
+                    options = await run_in_threadpool(clarify_json, q, step.get("budget"), filters)
                 for name, data in agent_events(step, thumb=thumb_of):
+                    trace_step(trace, name, data)
                     if name == "ai_done":  # a full answer: its time counts for the hint
                         times.add(time.monotonic() - started)
                         data["ai_seconds"] = round(times.median())
-                        if history_id:  # the answer goes into the search history too
-                            history.set_answer(connect(), history_id, data["text"])
+                        data.update(trace=trace, clarify=options, request=q,
+                                    chips=chips if chips is not None else constraints(q, user_text), total=(trace["catalog"] or {}).get("total"))  # fmt: skip
+                        if history_id:  # the answer (and the whole turn) go into the history
+                            history.set_result(connect(), history_id, data["text"], data)
                     yield _event(name, data)
         except Exception as e:  # noqa: BLE001 - Ollama down / model missing: say so
             log.info("agent failed: %s", e)
@@ -594,6 +641,7 @@ def create_app(
         request: Request,
         thread: str,
         message: str,
+        exact: str | None = Query(default=None, alias="request"),
         category: list[str] = Query(default=[]),  # noqa: B008
         store: list[str] = Query(default=[]),  # noqa: B008
         min_price: float | None = None,
@@ -603,26 +651,45 @@ def create_app(
     ) -> StreamingResponse:
         """One chat turn as server-sent events. The message refines the thread's last
         request (agent/chat.py: details added, a new budget, "cheaper", or a new topic);
-        "request" says what is searched (the page shows those results), then the agent's
-        events as for /api/stream, with the thread's memory. Saved in the history."""
+        `request` (optional) is the exact request instead, for a removed chip or an answer
+        to the agent's question. The "request" event says what is searched, with its chips
+        (new or carried over); then the agent's events as for /api/stream, with the
+        thread's memory. Saved in the history, with the whole result."""
         filters = filters_from(category, store, min_price, max_price, in_stock)
 
         async def turn() -> AsyncIterator[str]:
             """The merged request, then the agent's events."""
-            merged = merge_request(await thread_memory(thread), message)
+            merged = exact.strip() if exact else merge_request(await memory_of(thread), message)
             params = page_params(merged, category, store, min_price, max_price, in_stock, sort)
             row = history.add(
                 connect(), merged, params, kind="chat", thread=thread, message=message
             )
-            yield _event("request", {"text": merged, "history_id": row})
+            chips = constraints(merged, None if exact else message)
+            yield _event("request", {"text": merged, "history_id": row, "chips": chips})
             async for event in _events(request, merged, filters, sort, True, thread=thread,
-                                       history_id=row, user_text=message):  # fmt: skip
+                                       history_id=row, user_text=message, chips=chips):  # fmt: skip
                 yield event
 
         return StreamingResponse(
             turn(), media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )  # fmt: skip
+
+    # ----- Conversations (the chat's sidebar) -----
+    @app.get("/api/conversations")
+    def conversation_list() -> dict[str, Any]:
+        """The chat conversations, most recently active first (web/history.py)."""
+        return {"items": history.conversations(connect())}
+
+    @app.get("/api/conversations/{thread}")
+    def conversation(thread: str) -> dict[str, Any]:
+        """One conversation's turns, oldest first, each with its stored result."""
+        return {"thread": thread, "turns": history.turns_of(connect(), thread)}
+
+    @app.delete("/api/conversations/{thread}")
+    def conversation_delete(thread: str) -> dict[str, int]:
+        """Delete one conversation."""
+        return {"deleted": history.delete_thread(connect(), thread)}
 
     # ----- Search history -----
     @app.get("/api/history")
@@ -678,6 +745,30 @@ def page_params(
     if sort != "relevance":
         pairs.append(("sort", sort))
     return urlencode(pairs)
+
+
+def trace_step(trace: dict[str, Any], name: str, data: dict[str, Any]) -> None:
+    """Add one page event to a chat turn's trace (see _events). Changes `trace`."""
+    if name == "agent_catalog":
+        trace["catalog"] = data
+    elif name == "live":
+        trace["live"] = {
+            "n": len(data["results"]), "changed": data["changed"],
+            "read": [r["url"] for r in data["results"] if r["status"] == "ok"],
+        }  # fmt: skip
+    elif name == "tool_done":
+        trace["tools"].append({k: data[k] for k in ("name", "by", "status", "detail")})
+    elif name == "fallback":
+        trace["fallback"] = True
+
+
+def product_json(product: Product, thumb: dict[str, str] | None) -> dict[str, Any]:
+    """A product as one of the chat's cards: name, store, link, price, picture."""
+    return {
+        "name": display_name(product.name), "store": product.store, "url": product.url,
+        "price": product.price_gel, "in_stock": product.in_stock,
+        "category": product.category, "web": product.source == "web", "thumb": thumb,
+    }  # fmt: skip
 
 
 def alternative(
@@ -740,11 +831,29 @@ def pick_json(
         "detail": budget.detail if budget is not None else "",
         "over": over,
         "thumb": thumb(product),
-        "alternative": None if alt is None else {
-            "kind": alt[0], "name": display_name(alt[1].name), "url": alt[1].url,
-            "store": alt[1].store, "price": alt[1].price_gel,
-        },
+        "alternative": None if alt is None else alternative_json(alt, product, budget, thumb),
     }  # fmt: skip
+
+
+def alternative_json(
+    alt: tuple[str, Product],
+    pick: Product,
+    budget: BudgetPick | None,
+    thumb: Callable[[Product], dict[str, str] | None],
+) -> dict[str, Any]:
+    """The pick card's second card: its facts, how much cheaper it is (`saving`, GEL),
+    and for the budget rule's best value, its share of the pick's performance score
+    (`share`, %: "~95% of the speed"); `checked` when its page was read live."""
+    kind, product = alt
+    card = product_json(product, thumb(product))
+    saving = None
+    if pick.price_gel is not None and product.price_gel is not None:
+        saving = round(pick.price_gel - product.price_gel, 2)
+    share = None
+    if kind == "value" and budget is not None and budget.best_score and budget.value_score:
+        share = round(100 * budget.value_score.score / budget.best_score.score)
+    checked = budget is not None and product.url in budget.live_urls
+    return {**card, "kind": kind, "saving": saving, "share": share, "checked": checked}
 
 
 def agent_events(

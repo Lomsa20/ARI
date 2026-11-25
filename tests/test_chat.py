@@ -174,3 +174,106 @@ def test_cli_chat_keeps_the_conversation(catalog, gpus, monkeypatch):  # noqa: F
     assert "searching: RTX 5060 under 1600" in result.output
     assert "[1] " in result.output  # the first answer: the model's pick
     assert "Best within your budget:" in result.output  # the second has a budget: the budget rule
+
+
+# ===== The chat page (redesign 2): chips, carried-over parts, clarify, conversations =====
+def test_a_computer_after_a_part_keeps_the_part_and_the_budget():
+    """ "okay what about laptop" after "RTX 5060 under 2000 GEL": laptops with that chip
+    within that budget (the mockup's turn 2), not a new topic; a new budget replaces it."""
+    memory = Memory("RTX 5060 under 2000 GEL", 1649.0)
+    assert merge_request(memory, "okay what about laptop") == "laptop RTX 5060 under 2000 GEL"
+    assert merge_request(memory, "laptop under 3000") == "laptop under 3000 RTX 5060"
+
+
+def test_constraints_are_chips_new_or_carried_over():
+    """The request as chips, in order (kind, words, budget), each marked as said in the
+    latest message or carried over from earlier turns."""
+    from higgs_agent.agent.chat import constraints
+
+    chips = constraints("laptop RTX 5060 under 2000 GEL", "okay what about laptop")
+    assert [(c["kind"], c["text"], c["new"]) for c in chips] == [
+        ("kind", "laptop", True),
+        ("terms", "RTX 5060", False),
+        ("budget", "under 2000 GEL", False),
+    ]
+    assert chips[0]["key"] == "computers/laptop" and chips[2]["amount"] == 2000.0
+    assert [c["kind"] for c in constraints("ვიდეო ბარათი 2000 ლარამდე")] == ["terms", "budget"]
+
+
+def test_clarify_offers_the_two_closest_and_asks():
+    """Nothing fits a laptop's budget: the cheapest laptop that keeps the chip (over
+    budget), the best laptop within the budget by its graphics chip (RTX 4050 beats a
+    laptop without one), and answers the chat can run as they are."""
+    from test_keyword import product
+
+    from higgs_agent.agent.clarify import clarify
+    from higgs_agent.search.budget import BudgetPick, parse_budget
+
+    laptop = {"category": "computers", "subcategory": "laptop"}
+    lenovo = product("Lenovo LOQ 15 RTX 5060 8GB", 3999.0, **laptop)
+    asus = product("ASUS TUF A15 Ryzen 7 RTX 4050 6GB", 1899.0, **laptop)
+    hp = product("HP 15 Core i3 8GB SSD 256GB", 1299.0, **laptop)
+    request = "laptop RTX 5060 under 2000 GEL"
+    budget = BudgetPick(parse_budget(request), over=lenovo)
+    searched = []
+    found = clarify(request, budget, lambda q: searched.append(q) or [hp, asus])
+    assert searched == ["laptop under 2000 GEL"]
+    assert found["keep_terms"] is lenovo and found["keep_budget"] is asus and found["weaker"]
+    assert found["from_price"] == 3999.0 and found["terms"] == "RTX 5060"
+    assert [(o["key"], o["request"]) for o in found["options"]] == [
+        ("raise_budget", "laptop RTX 5060"),
+        ("keep_budget", "laptop under 2000 GEL"),
+        ("chip_ok", "laptop RTX 4050 under 2000 GEL"),
+    ]
+    # A part over budget, or a budget that fits: no question.
+    # Equal chips (titles naming none): the dearest within the budget, not the cheapest.
+    dell = product("Dell Latitude 3540 Core i7 16GB", 1999.0, **laptop)
+    found = clarify(request, budget, lambda q: [hp, dell])
+    assert found["keep_budget"] is dell and [o["key"] for o in found["options"]] == [
+        "raise_budget",
+        "keep_budget",
+    ]
+    assert clarify("RTX 5060 under 1000 GEL", budget, lambda q: []) is None
+    assert clarify(request, BudgetPick(parse_budget(request), best=asus), lambda q: []) is None
+
+
+def test_conversations_keep_each_turn_and_continue_after_a_restart(app_client, catalog):
+    """Each chat turn is stored with its whole result (pick, chips, steps); the sidebar
+    lists the conversation; an exact request (a removed chip) is used as it is; and the
+    thread continues from the stored turns when the agent's memory is empty (a restart)."""
+    thread = f"t-{uuid.uuid4().hex}"
+    first = events(
+        app_client.get("/api/chat", params={"thread": thread, "message": "RTX 5060"}).text
+    )
+    assert dict(first)["request"]["chips"] == [{"kind": "terms", "text": "RTX 5060", "new": True}]
+    done = dict(first)["ai_done"]
+    assert (
+        done["trace"]["catalog"]["total"] == done["total"]
+        and done["chips"][0]["text"] == "RTX 5060"
+    )
+
+    exact = events(
+        app_client.get(
+            "/api/chat",
+            params={"thread": thread, "message": "Without MSI", "request": "RTX 5060 under 1600"},
+        ).text
+    )
+    assert dict(exact)["request"]["text"] == "RTX 5060 under 1600"
+
+    listed = app_client.get("/api/conversations").json()["items"]
+    mine = next(c for c in listed if c["thread"] == thread)
+    assert [t["message"] for t in mine["turns"]] == ["RTX 5060", "Without MSI"]
+    turns = app_client.get(f"/api/conversations/{thread}").json()["turns"]
+    assert turns[0]["result"]["pick"]["name"] and turns[1]["query"] == "RTX 5060 under 1600"
+
+    # After a restart the agent's memory (RAM) is empty: a thread known only from its
+    # stored turns carries on from its last request and pick ("cheaper" = under 1,649).
+    other = f"t-{uuid.uuid4().hex}"
+    row = history.add(catalog, "RTX 5060 under 2000 GEL", "q=x", kind="chat", thread=other,
+                      message="RTX 5060 under 2000 GEL")  # fmt: skip
+    history.set_result(catalog, row, "[1] …", {"pick": {"price": 1649.0}})
+    turn = events(
+        app_client.get("/api/chat", params={"thread": other, "message": "anything cheaper?"}).text
+    )
+    assert dict(turn)["request"]["text"] == "RTX 5060 under 1648 GEL"
+    assert app_client.delete(f"/api/conversations/{other}").json() == {"deleted": 2}

@@ -2,20 +2,21 @@
   Parts finder page logic (docs/redesign-spec.md). Plain JavaScript, no build step.
 
   Three screens in one page; the address decides which (show()):
-    Home     /              big search and examples; nothing is loaded
-    Results  /?q=...        GET /api/search (rows at once), then GET /api/stream: the AI
-                            agent's steps as server-sent events, ending in its pick
-                            (agent/graph.py on the server); the refine chat continues it
-                            through GET /api/chat
-    Browse   /browse?q=...  GET /api/search only: plain search and filters, no LLM call
-  Moving between screens uses history.pushState, so back/forward and reloads work; a new
-  search closes the previous stream, which also stops the model on the server.
+    Home    /               big search and examples; nothing is loaded
+    Chat    /?q=... /?c=... the agent as a conversation. ?q= starts one (its first
+                            message); the address then becomes ?c=<thread>, a stored
+                            conversation that reloads from GET /api/conversations/<thread>.
+                            Each message is one GET /api/chat: server-sent events with the
+                            merged request and its chips, the agent's steps, then its answer
+                            (agent/graph.py on the server).
+    Browse  /browse?q=...   GET /api/search only: plain search and filters, no LLM call
+  Moving between screens uses history.pushState, so back/forward and reloads work.
 
   Safety: every text from the server (product names, store data, the agent's answer) goes
   into the page with textContent, never innerHTML, so it can't inject markup. Links from
   the server must be http(s) URLs, never "javascript:".
 
-  Pipeline position: scrape -> catalog -> search -> [user interface]. Served by
+  Pipeline position: scrape -> catalog -> search -> agent -> [user interface]. Served by
   src/higgs_agent/web/app.py.
 */
 "use strict";
@@ -24,7 +25,7 @@
 const TEXT = {
   en: {
     title: "Parts finder", skip: "Skip to content", searchLabel: "What do you need?", search: "Search",
-    searchShort: "Search parts", homePlaceholder: "e.g. Arduino starter kit under 80 GEL",
+    searchShort: "Search the catalog", homePlaceholder: "e.g. Arduino starter kit under 80 GEL",
     eyebrow: "Georgian tech stores · one search", heroLine1: "Describe the part.", heroLine2: "Get one clear pick.",
     heroSub: "The agent searches the catalog, checks prices live on the store page, and goes to the web when the catalog falls short.",
     helper: "Type in English or ქართულად. “Under 1500” is read as a budget: you get the best quality within it, not just the cheapest.",
@@ -37,24 +38,19 @@ const TEXT = {
     notSure: "Not sure which fits?",
     filters: "Filters", reset: "Reset", close: "Close", category: "Category", all: "All", priceRange: "Price, ₾",
     minPrice: "Lowest price", maxPrice: "Highest price", from: "from", to: "to", store: "Store",
-    liveOnly: "Only prices checked live", inStockOnly: "In stock only", showResults: "Show results",
-    sortBy: "Sort by", relevance: "Best match", relevanceBrowse: "Relevance", priceLowHigh: "Price: low to high",
+    inStockOnly: "In stock only", showResults: "Show results",
+    sortBy: "Sort by", relevance: "Relevance", priceLowHigh: "Price: low to high",
     priceHighLow: "Price: high to low", newest: "Newest", mostStores: "Most stores",
     layout: "Layout", gridView: "Grid", listView: "List",
-    fromWeb: "From the web (not verified)",
-    refineTab: "Refine", newChat: "New chat", chatHelp: "Tell the agent more and it refines this search.",
-    chatLabel: "Refine chat", chatPlaceholder: "Add details — budget, brand, what it’s for…", send: "Send",
     clearHistory: "Clear history",
     footer: "Prices come from the stores’ pages. A green dot means the price was checked live just now; a hollow ring means it is the catalog price from the last scrape. Always confirm on the store’s site before buying.",
     suggestTitle: "Know a store we’re missing?",
     suggestHelp: "Tell us its website. We check that it allows automated access and lists prices in GEL before adding it.",
     suggestLabel: "Store website", suggest: "Suggest",
-    matches: (n, top) => (top ? `Top ${number(n)} matches` : n === 1 ? "1 match" : `${number(n)} matches`),
     resultsFor: (n, q) => `${number(n)} ${n === 1 ? "result" : "results"} for “${q}”`,
     products: (n) => (n === 1 ? "1 product" : `${number(n)} products`),
-    showing: (a, b, n) => `Showing ${a}–${b} of ${number(n)}`,
     showingOf: (b, n) => `Showing ${number(b)} of ${number(n)}`,
-    loadMore: "Load more", showMore: (n) => `Show ${number(n)} more`,
+    showMore: (n) => `Show ${number(n)} more`,
     moreOptions: (n) => `Show ${n} more`, fewerOptions: "Show fewer",
     searching: "Searching…", didYouMean: "Did you mean",
     over_budget: (p) => `Nothing under ${money(p.max)}. The cheapest matches cost from ${money(p.cheapest)}.`,
@@ -66,33 +62,53 @@ const TEXT = {
     browseInstead: "Or browse a category:",
     serverDown: "The server isn’t answering. Is ./run.sh web still running?",
     outOfStock: "Out of stock", cheapest: "cheapest",
-    pickTag: "Agent’s pick", altTag: { value: "Best value", cheaper: "Cheaper option" },
     moreStores: (n) => `+${n} more ${n === 1 ? "store" : "stores"}`, hideStores: "Hide other stores",
     open: "Open", openName: (name, store) => ` ${name} at ${store} (opens in a new tab)`,
-    openAt: (store) => `Open at ${store}`,
-    liveNow: "Live price · just now", liveWas: (p) => `was ${p}`,
-    liveFailed: "Couldn’t verify live — catalog price", catalogPrice: "catalog price",
-    webPrice: "from the web · not verified", checked: (when) => `Price checked ${when}`,
-    pickLabel: "Agent’s pick", model: (m) => `${m} · running locally`,
-    working: (s, usual) => `Working… ${s} s · usually about ${usual} s on this computer`,
-    stepsHow: (n) => `${n} ${n === 1 ? "step" : "steps"} · how?`,
-    why: "Why this one?",
-    compare: { value: "Compare with the best value", cheaper: "Compare with the cheaper one" },
-    altLabel: { value: "Best value:", cheaper: "Cheaper option:" },
-    pickLive: "Price checked live · just now", pickLiveOut: "Checked live · now out of stock",
-    pickCatalog: "catalog price (not checked live)",
-    reasons: {
-      best_match: "The best match for your request.", cheapest: "The cheapest option that fits.",
-      only_in_stock: "The only one in stock.", exact_part: "The exact part you asked for.",
-      most_stores: (n) => `Sold by the most stores (${n}); this is the lowest price.`,
-      budget: "The best within your budget.", budgetPerf: "The highest performance score within your budget.",
-      budgetSpec: (spec, detail) => `The best within your budget, decided by ${spec}${detail ? `: ${detail}` : ""}.`,
-      budgetCheapest: "The cheapest option.",
-      over: (d) => `Nothing fits the budget; this is the cheapest option, ${d} over.`,
-      web: "From a web search, not verified.",
+    catalogPrice: "catalog price", checked: (when) => `Price checked ${when}`,
+    // ----- The chat -----
+    conversations: "Conversations", openInBrowse: "Open in Browse", newChat: "New chat",
+    chatLabel: "Message the agent", chatPlaceholder: "Ask a follow-up — “cheaper?”, “only MSI”, “for gaming”",
+    chatPlaceholderShort: "Ask a follow-up…",
+    send: "Send", disclaimer: "The agent can be wrong. Prices are checked live on store pages when possible.",
+    today: "Today", yesterday: "Yesterday", earlier: "Earlier",
+    model: (m) => `${m.replace(/:.*/, "")} · local`,
+    then: (x) => `, then ${x}`,
+    kindOne: { "computers/laptop": "laptop", "computers/desktop": "PC", "computers/mini_pc": "mini PC" },
+    kindMany: { "computers/laptop": "laptops", "computers/desktop": "PCs", "computers/mini_pc": "mini PCs" },
+    summary: {
+      searched: "Searched catalog", searchedKind: (k) => `Searched ${k}`, found: (n) => `${number(n)} found`,
+      live: (n) => `${n} prices checked live`, web: (n) => `web · ${n} found`, webNone: "web · nothing usable",
+      noExact: "no exact match", widened: "widened the search", fallback: "simple pick",
     },
-    aiUnavailable: "AI pick unavailable. Start Ollama (ollama serve) and check that qwen3:8b is pulled.",
-    // The agent's steps (pick card and chat), filled in as each one ends.
+    working: (s, usual) => `Working… ${s} s · usually about ${usual} s on this computer`,
+    searchingFor: "Searching for", theBudget: "the budget", and: " and ",
+    carried: (list) => `${list} carried over from your last message. Remove one to drop it.`,
+    removeChip: (x) => `Remove ${x}`, without: (x) => `Without ${x}`,
+    labels: {
+      best_match: "Best match", cheapest: "Cheapest fit", only_in_stock: "Only one in stock",
+      most_stores: "Sold by the most stores", exact_part: "Exact part", budget: "Best within budget",
+      budget_cheapest: "Cheapest", over: "Cheapest option · over budget", web: "From the web",
+    },
+    altLabel: {
+      value: (saving, share) => `Best value · ${saving} cheaper${share ? `, ~${share}% of the speed` : ""}`,
+      cheaper: (saving) => `Cheaper option · ${saving} less`,
+    },
+    livePrice: "live price", webPrice: "from the web · not verified", outNow: "out of stock now",
+    seeAll: (n) => `See all ${number(n)} matches →`,
+    clarify: {
+      text: (one, many, terms, budget, from) => `No ${one} in the catalog has ${terms} for under ${budget}. ${cap(many)} with ${terms} start at ${from}. These are the two closest:`,
+      keepTerms: (terms) => `Keeps the ${terms} · over budget`,
+      keepBudget: (budget, weaker) => `Fits ${budget}${weaker ? " · weaker GPU" : ""}`,
+      question: (terms, budget) => `Which matters more to you: the ${terms} or the ${budget} budget?`,
+      raise_budget: (terms) => `Keep ${terms}, raise the budget`,
+      keep_budget: (budget) => `Keep ${budget}, any GPU`,
+      chip_ok: (chip) => `${chip} is fine`,
+    },
+    aiUnavailable: "The agent is unavailable. Start Ollama (ollama serve) and check that qwen3:8b is pulled.",
+    stopped: "Stopped: another conversation started.",
+    noAnswer: "No answer: the page was closed before the agent finished.",
+    loading: "Loading the conversation…", notFound: "This conversation isn’t in the history any more.",
+    // The agent's steps (the unfolded list under each answer).
     flow: {
       catalogRunning: "Searching the catalog…",
       catalog: (n) => `Catalog · ${number(n)} found`,
@@ -101,21 +117,16 @@ const TEXT = {
       webRunning: "Searching the web…",
       web: (n) => `Web · ${n} found`,
       webNone: "Web · nothing usable",
+      againRunning: "Searching the catalog again…",
       again: (n) => `Catalog again · ${n} found`,
+      priceRunning: (store) => `Checking the price on ${store}…`,
       price: (store) => `Store price · ${store}`,
       thinking: "Thinking…",
       picked: "Picked",
       fallback: "Picked (simple pick: the AI took too long)",
     },
-    chatEmpty: "Search for something, then add details here — “cheaper?”, “only MSI”, “under 1500”.",
-    agentWorking: "Working…", stopped: "Stopped: the search changed.",
-    conversation: (n) => `Show conversation (${n})`,
-    quick: { cheaper: "Cheaper?", under: (x) => `Under ${x} ₾`, only: (brand) => `Only ${brand}` },
-    liveOnlyEmpty: "No prices checked live in this list yet.",
-    historyEmpty: "No searches yet.", clearConfirm: "Delete the whole search history?",
-    deleteEntry: "Delete this entry", searchedFor: (q) => `Searched: ${q}`,
-    webSearching: "Searching Georgian stores on the web…",
-    webUnavailable: (r) => `Web search unavailable (${r}).`,
+    historyEmpty: "No conversations yet.", clearConfirm: "Delete every conversation?",
+    deleteEntry: "Delete this conversation",
     suggestStatus: {
       queued: (d) => `Thanks! ${d} is queued. We check robots.txt, bot protection and product data before adding it.`,
       known: (d) => `${d} is already in our store list.`,
@@ -126,7 +137,7 @@ const TEXT = {
   },
   ka: {
     title: "ნაწილების მძებნელი", skip: "შიგთავსზე გადასვლა", searchLabel: "რას ეძებთ?", search: "ძიება",
-    searchShort: "ნაწილების ძიება", homePlaceholder: "მაგ.: Arduino-ს ნაკრები 80 ლარამდე",
+    searchShort: "კატალოგში ძიება", homePlaceholder: "მაგ.: Arduino-ს ნაკრები 80 ლარამდე",
     eyebrow: "ქართული ტექნიკის მაღაზიები · ერთი ძიება", heroLine1: "აღწერეთ ნაწილი.", heroLine2: "მიიღეთ ერთი მკაფიო არჩევანი.",
     heroSub: "აგენტი ეძებს კატალოგში, ფასებს პირდაპირ მაღაზიის გვერდზე ამოწმებს და ინტერნეტს მაშინ მიმართავს, როცა კატალოგი არ კმარა.",
     helper: "წერეთ ქართულად ან ინგლისურად. „1500-მდე“ ბიუჯეტად იკითხება: მიიღებთ საუკეთესო ხარისხს ამ ფარგლებში და არა უბრალოდ ყველაზე იაფს.",
@@ -139,24 +150,19 @@ const TEXT = {
     notSure: "არ იცით, რომელი შეესაბამება?",
     filters: "ფილტრები", reset: "გასუფთავება", close: "დახურვა", category: "კატეგორია", all: "ყველა", priceRange: "ფასი, ₾",
     minPrice: "მინიმალური ფასი", maxPrice: "მაქსიმალური ფასი", from: "დან", to: "მდე", store: "მაღაზია",
-    liveOnly: "მხოლოდ პირდაპირ შემოწმებული ფასები", inStockOnly: "მხოლოდ მარაგში", showResults: "შედეგების ჩვენება",
-    sortBy: "დალაგება", relevance: "საუკეთესო დამთხვევა", relevanceBrowse: "შესაბამისობით", priceLowHigh: "ფასი: ზრდადობით",
+    inStockOnly: "მხოლოდ მარაგში", showResults: "შედეგების ჩვენება",
+    sortBy: "დალაგება", relevance: "შესაბამისობით", priceLowHigh: "ფასი: ზრდადობით",
     priceHighLow: "ფასი: კლებადობით", newest: "უახლესი", mostStores: "მაღაზიების რაოდენობით",
     layout: "განლაგება", gridView: "ბადე", listView: "სია",
-    fromWeb: "ინტერნეტიდან (გადაუმოწმებელი)",
-    refineTab: "დაზუსტება", newChat: "ახალი ჩატი", chatHelp: "უთხარით აგენტს მეტი და ის ამ ძიებას დააზუსტებს.",
-    chatLabel: "ჩატი აგენტთან", chatPlaceholder: "დაამატეთ დეტალები — ბიუჯეტი, ბრენდი, დანიშნულება…", send: "გაგზავნა",
     clearHistory: "ისტორიის გასუფთავება",
     footer: "ფასები მაღაზიების გვერდებიდანაა. მწვანე წერტილი ნიშნავს, რომ ფასი ახლახან პირდაპირ შემოწმდა; ცარიელი რგოლი — კატალოგის ფასია ბოლო განახლებიდან. ყიდვამდე გადაამოწმეთ მაღაზიის საიტზე.",
     suggestTitle: "იცით მაღაზია, რომელიც აქ არ არის?",
     suggestHelp: "მოგვწერეთ მისი ვებგვერდი. დამატებამდე ვამოწმებთ, რომ ავტომატურ წვდომას იძლევა და ფასები ლარშია.",
     suggestLabel: "მაღაზიის ვებგვერდი", suggest: "გაგზავნა",
-    matches: (n, top) => (top ? `საუკეთესო ${number(n)} შედეგი` : `${number(n)} შედეგი`),
     resultsFor: (n, q) => `${number(n)} შედეგი: „${q}“`,
     products: (n) => `${number(n)} პროდუქტი`,
-    showing: (a, b, n) => `ნაჩვენებია ${a}–${b}, სულ ${number(n)}`,
     showingOf: (b, n) => `ნაჩვენებია ${number(b)}, სულ ${number(n)}`,
-    loadMore: "მეტის ჩატვირთვა", showMore: (n) => `კიდევ ${number(n)}-ის ჩვენება`,
+    showMore: (n) => `კიდევ ${number(n)}-ის ჩვენება`,
     moreOptions: (n) => `კიდევ ${n}`, fewerOptions: "ნაკლების ჩვენება",
     searching: "ძიება…", didYouMean: "ხომ არ გულისხმობდით",
     over_budget: (p) => `${money(p.max)}-მდე ვერაფერი მოიძებნა. ყველაზე იაფი შესაბამისი პროდუქტი ${money(p.cheapest)}-დან იწყება.`,
@@ -168,32 +174,52 @@ const TEXT = {
     browseInstead: "ან დაათვალიერეთ კატეგორია:",
     serverDown: "სერვერი არ პასუხობს. ./run.sh web ისევ მუშაობს?",
     outOfStock: "არ არის მარაგში", cheapest: "ყველაზე იაფი",
-    pickTag: "აგენტის არჩევანი", altTag: { value: "საუკეთესო ფასი/ხარისხი", cheaper: "უფრო იაფი ვარიანტი" },
     moreStores: (n) => `+${n} მაღაზია`, hideStores: "სხვა მაღაზიების დამალვა",
     open: "გახსნა", openName: (name, store) => ` ${name}, ${store} (ახალ ჩანართში)`,
-    openAt: (store) => `გახსნა: ${store}`,
-    liveNow: "პირდაპირი ფასი · ახლახან", liveWas: (p) => `იყო ${p}`,
-    liveFailed: "პირდაპირ ვერ შემოწმდა — კატალოგის ფასი", catalogPrice: "კატალოგის ფასი",
-    webPrice: "ინტერნეტიდან · გადაუმოწმებელი", checked: (when) => `ფასი შემოწმდა: ${when}`,
-    pickLabel: "აგენტის არჩევანი", model: (m) => `${m} · ამ კომპიუტერზე`,
-    working: (s, usual) => `მუშაობს… ${s} წმ · ამ კომპიუტერზე ჩვეულებრივ დაახლოებით ${usual} წმ`,
-    stepsHow: (n) => `${n} ნაბიჯი · როგორ?`,
-    why: "რატომ ეს?",
-    compare: { value: "შედარება საუკეთესო ფასი/ხარისხთან", cheaper: "შედარება უფრო იაფთან" },
-    altLabel: { value: "საუკეთესო ფასი/ხარისხი:", cheaper: "უფრო იაფი ვარიანტი:" },
-    pickLive: "ფასი პირდაპირ შემოწმდა · ახლახან", pickLiveOut: "პირდაპირ შემოწმდა · ახლა მარაგში არ არის",
-    pickCatalog: "კატალოგის ფასი (პირდაპირ არ შემოწმებულა)",
-    reasons: {
-      best_match: "ყველაზე კარგად შეესაბამება თქვენს მოთხოვნას.", cheapest: "ყველაზე იაფი შესაფერისი ვარიანტი.",
-      only_in_stock: "ერთადერთი, რომელიც მარაგშია.", exact_part: "ზუსტად ის ნაწილი, რომელიც მოითხოვეთ.",
-      most_stores: (n) => `ყველაზე მეტ მაღაზიაში იყიდება (${n}); ეს ყველაზე დაბალი ფასია.`,
-      budget: "საუკეთესო თქვენს ბიუჯეტში.", budgetPerf: "ყველაზე მაღალი წარმადობის ქულა თქვენს ბიუჯეტში.",
-      budgetSpec: (spec, detail) => `საუკეთესო თქვენს ბიუჯეტში; გადამწყვეტი იყო ${spec}${detail ? `: ${detail}` : ""}.`,
-      budgetCheapest: "ყველაზე იაფი ვარიანტი.",
-      over: (d) => `ბიუჯეტში ვერაფერი ჯდება; ეს ყველაზე იაფი ვარიანტია, ${d}-ით მეტი.`,
-      web: "ინტერნეტ-ძიების შედეგია, გადაუმოწმებელი.",
+    catalogPrice: "კატალოგის ფასი", checked: (when) => `ფასი შემოწმდა: ${when}`,
+    conversations: "საუბრები", openInBrowse: "კატალოგში გახსნა", newChat: "ახალი ჩატი",
+    chatLabel: "შეტყობინება აგენტს", chatPlaceholder: "დააზუსტეთ — „უფრო იაფი?“, „მხოლოდ MSI“, „თამაშებისთვის“",
+    chatPlaceholderShort: "დააზუსტეთ…",
+    send: "გაგზავნა", disclaimer: "აგენტი შეიძლება შეცდეს. ფასები, სადაც შესაძლებელია, პირდაპირ მაღაზიის გვერდზე მოწმდება.",
+    today: "დღეს", yesterday: "გუშინ", earlier: "უფრო ადრე",
+    model: (m) => `${m.replace(/:.*/, "")} · ლოკალური`,
+    then: (x) => `, შემდეგ ${x}`,
+    kindOne: { "computers/laptop": "ლეპტოპი", "computers/desktop": "კომპიუტერი", "computers/mini_pc": "მინი კომპიუტერი" },
+    kindMany: { "computers/laptop": "ლეპტოპები", "computers/desktop": "კომპიუტერები", "computers/mini_pc": "მინი კომპიუტერები" },
+    summary: {
+      searched: "კატალოგში ძიება", searchedKind: (k) => `ძიება: ${k}`, found: (n) => `ნაპოვნია ${number(n)}`,
+      live: (n) => `${n} ფასი შემოწმდა პირდაპირ`, web: (n) => `ინტერნეტი · ნაპოვნია ${n}`,
+      webNone: "ინტერნეტი · გამოსადეგი ვერაფერი", noExact: "ზუსტი დამთხვევა არ არის", widened: "ძიება გაფართოვდა",
+      fallback: "მარტივი არჩევანი",
     },
-    aiUnavailable: "AI რჩევა მიუწვდომელია. ჩართეთ Ollama (ollama serve) და შეამოწმეთ, რომ qwen3:8b ჩამოტვირთულია.",
+    working: (s, usual) => `მუშაობს… ${s} წმ · ამ კომპიუტერზე ჩვეულებრივ დაახლოებით ${usual} წმ`,
+    searchingFor: "ვეძებ", theBudget: "ბიუჯეტი", and: " და ",
+    carried: (list) => `${list} წინა შეტყობინებიდან გადმოვიდა. წაშალეთ, თუ აღარ გჭირდებათ.`,
+    removeChip: (x) => `${x}-ის წაშლა`, without: (x) => `${x}-ის გარეშე`,
+    labels: {
+      best_match: "საუკეთესო დამთხვევა", cheapest: "ყველაზე იაფი შესაფერისი", only_in_stock: "ერთადერთი მარაგში",
+      most_stores: "ყველაზე მეტ მაღაზიაში", exact_part: "ზუსტი ნაწილი", budget: "საუკეთესო ბიუჯეტში",
+      budget_cheapest: "ყველაზე იაფი", over: "ყველაზე იაფი · ბიუჯეტს აჭარბებს", web: "ინტერნეტიდან",
+    },
+    altLabel: {
+      value: (saving, share) => `საუკეთესო ფასი/ხარისხი · ${saving}-ით იაფი${share ? `, სიჩქარის ~${share}%` : ""}`,
+      cheaper: (saving) => `უფრო იაფი · ${saving}-ით ნაკლები`,
+    },
+    livePrice: "პირდაპირი ფასი", webPrice: "ინტერნეტიდან · გადაუმოწმებელი", outNow: "ახლა მარაგში არ არის",
+    seeAll: (n) => `ყველა ${number(n)} შედეგის ნახვა →`,
+    clarify: {
+      text: (one, many, terms, budget, from) => `კატალოგში ${budget}-მდე ${terms}-ით ${one} ვერ მოიძებნა. ${terms}-ით ${many} ${from}-დან იწყება. ორი ყველაზე ახლო ვარიანტი:`,
+      keepTerms: (terms) => `ინარჩუნებს ${terms}-ს · ბიუჯეტს აჭარბებს`,
+      keepBudget: (budget, weaker) => `ჯდება ${budget}-ში${weaker ? " · სუსტი ვიდეობარათი" : ""}`,
+      question: (terms, budget) => `რა უფრო მნიშვნელოვანია: ${terms} თუ ${budget} ბიუჯეტი?`,
+      raise_budget: (terms) => `დავტოვოთ ${terms}, გავზარდოთ ბიუჯეტი`,
+      keep_budget: (budget) => `დავტოვოთ ${budget}, ნებისმიერი ვიდეობარათი`,
+      chip_ok: (chip) => `${chip}-იც კარგია`,
+    },
+    aiUnavailable: "აგენტი მიუწვდომელია. ჩართეთ Ollama (ollama serve) და შეამოწმეთ, რომ qwen3:8b ჩამოტვირთულია.",
+    stopped: "შეწყდა: დაიწყო სხვა საუბარი.",
+    noAnswer: "პასუხი არ არის: გვერდი დაიხურა, სანამ აგენტი დაასრულებდა.",
+    loading: "საუბარი იტვირთება…", notFound: "ეს საუბარი ისტორიაში აღარ არის.",
     flow: {
       catalogRunning: "კატალოგში ძიება…",
       catalog: (n) => `კატალოგი · ნაპოვნია ${number(n)}`,
@@ -202,21 +228,16 @@ const TEXT = {
       webRunning: "ინტერნეტით ძიება…",
       web: (n) => `ინტერნეტი · ნაპოვნია ${n}`,
       webNone: "ინტერნეტი · გამოსადეგი ვერაფერი",
+      againRunning: "კატალოგში ხელახალი ძიება…",
       again: (n) => `კატალოგი ხელახლა · ნაპოვნია ${n}`,
+      priceRunning: (store) => `ფასის შემოწმება: ${store}…`,
       price: (store) => `ფასი მაღაზიაში · ${store}`,
       thinking: "ფიქრობს…",
       picked: "არჩეულია",
       fallback: "არჩეულია (მარტივი არჩევანი: AI-მ ძალიან დიდხანს იფიქრა)",
     },
-    chatEmpty: "მოძებნეთ რამე და აქ დაამატეთ დეტალები — „უფრო იაფი?“, „მხოლოდ MSI“, „1500-მდე“.",
-    agentWorking: "მუშაობს…", stopped: "შეწყდა: ძიება შეიცვალა.",
-    conversation: (n) => `საუბრის ჩვენება (${n})`,
-    quick: { cheaper: "უფრო იაფი?", under: (x) => `${x} ლარამდე`, only: (brand) => `მხოლოდ ${brand}` },
-    liveOnlyEmpty: "ამ სიაში ჯერ არცერთი ფასი არ შემოწმებულა პირდაპირ.",
-    historyEmpty: "ჯერ არაფერი მოგიძებნიათ.", clearConfirm: "წავშალოთ მთელი ძიების ისტორია?",
-    deleteEntry: "ამ ჩანაწერის წაშლა", searchedFor: (q) => `მოიძებნა: ${q}`,
-    webSearching: "ქართულ მაღაზიებში ძიება ინტერნეტით…",
-    webUnavailable: (r) => `ინტერნეტით ძიება ვერ მოხერხდა (${r}).`,
+    historyEmpty: "საუბრები ჯერ არ არის.", clearConfirm: "წავშალოთ ყველა საუბარი?",
+    deleteEntry: "ამ საუბრის წაშლა",
     suggestStatus: {
       queued: (d) => `გმადლობთ! ${d} რიგშია. დამატებამდე შევამოწმებთ robots.txt-ს, ბოტებისგან დაცვას და პროდუქტების მონაცემებს.`,
       known: (d) => `${d} უკვე ჩვენს სიაშია.`,
@@ -270,9 +291,6 @@ const SUBCATEGORY = {
   projector: ["Projector", "პროექტორი"], security_camera: ["Security camera", "სათვალთვალო კამერა"],
   video_recorder: ["Video recorder", "ვიდეოჩამწერი"], intercom: ["Intercom", "დომოფონი"], camera: ["Camera", "კამერა"],
 };
-// What the budget rule compared (search/budget.py), in Georgian (the English is the key).
-const SPEC_KA = { resolution: "გარჩევადობა", "refresh rate": "განახლების სიხშირე", panel: "პანელის ტიპი",
-  capacity: "მოცულობა", speed: "სიჩქარე", performance: "წარმადობა" };
 
 // Line icons (24x24, stroke) shown when a product has no picture: one per category.
 const CATEGORY_ICON = {
@@ -293,43 +311,32 @@ const CATEGORY_ICON = {
   other: "M21 8 12 3 3 8v8l9 5 9-5zM3 8l9 5 9-5M12 13v8",
 };
 
-const PAGE_TOP = 5;  // Results: categories and stores listed before "Show N more"
+const PAGE_TOP = 5;  // stores listed before "Show N more"
 
 // ===== State =====
 let lang = "en";            // UI language: "en" or "ka"
 let meta = null;            // /api/meta: categories, stores, examples, model, ai_seconds
-let view = "home";          // the screen shown: home / results / browse
+let view = "home";          // the screen shown: home / chat / browse
+// Browse
 let last = null;            // the last /api/search answer (its first page)
-let cards = [];             // every card loaded so far (Load more appends)
+let cards = [];             // every card loaded so far ("Show more" appends)
 let page = 1;               // the last page loaded
 let searchSeq = 0;          // numbers each search, so a late answer to an old one is ignored
-let web = null;             // the web results: {status: "running"|"ok"|"unavailable", cards, reason}
-let stream = null;          // the open EventSource (closing it stops the model on the server)
-let ai = idleAi();          // the agent's run: see idleAi()
-let flow = {};              // code's own steps: {started, catalog, live, fallback, picked}
-let toolSteps = [];         // the model's tool calls: {n, name, args, by, done: tool_done data or null}
-let liveByUrl = {};         // offer URL -> its live check {price, in_stock, was, status}
 let expanded = new Set();   // card ids whose other stores are shown
-let layout = "grid";        // Browse: "grid" or "list" (remembered)
-let showAll = { categories: false, stores: false };  // "Show N more" opened
-let pickOpen = false;       // phone: the pick card's steps (and why) unfolded
-let whyOpen = false;        // the pick card's "Why this one?" opened
-let thread = null;          // the chat conversation (the server remembers it by this id)
-let chatLog = [];           // chat messages: {role, text, steps, link, running, error}
-let chatTab = "refine";     // the chat column's tab: refine / history
-let aiTimer = null;         // interval updating "Working… 12 s"
+let layout = "grid";        // "grid" or "list" (remembered)
+let showAll = { categories: true, stores: false };  // "Show N more" opened
+// Chat
+let conv = { thread: null, turns: [], loaded: false, missing: false };  // the open conversation
+let convList = [];          // /api/conversations: the sidebar's list
+let chatStream = null;      // the EventSource of the turn being answered
+let turnTimer = null;       // interval updating "Working… 12 s"
 let lastFocus = null;       // the element to focus again when a sheet or drawer closes
-
-/** The agent's run before it starts: state idle / running / done / error. */
-function idleAi() {
-  return { state: "idle", started: 0, text: "", pick: null, link: null };
-}
 
 const $ = (id) => document.getElementById(id);
 const t = (key) => TEXT[lang][key];
 const locale = () => (lang === "ka" ? "ka-GE" : "en-GB");
-const phone = () => window.matchMedia("(max-width: 639.98px)").matches;
 const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+const phone = window.matchMedia("(max-width: 639.98px)");  // the CSS's phone breakpoint
 
 // ===== Small helpers =====
 /** A count as "2,832" (or the Georgian number format). */
@@ -341,6 +348,12 @@ function money(value) {
   const format = new Intl.NumberFormat(locale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   return `${format.format(value)} ₾`;
 }
+
+/** A budget as "2,000 ₾" (whole lari, as people say it). */
+function budgetText(value) { return `${number(Math.round(value))} ₾`; }
+
+/** "laptops" -> "Laptops". */
+function cap(text) { return text ? text[0].toUpperCase() + text.slice(1) : text; }
 
 /** A category name, or the key itself when it is new to this page. */
 function categoryName(key) { return (CATEGORY[key] || [key, key])[lang === "ka" ? 1 : 0]; }
@@ -389,26 +402,45 @@ function hostOf(url) {
   return String(url || "").replace(/^https?:\/\//, "").replace(/^www\./, "").split("/")[0];
 }
 
-/** The answer without "[n]" citations (the pick card and chat show the product itself). */
+/** The answer without "[n]" citations (the cards show the products themselves). */
 function plain(text) { return String(text || "").replace(/<think>[\s\S]*?<\/think>/g, "").replace(/\[\d+\]\s*/g, ""); }
 
+/** A new conversation id (the server keeps each thread's memory: agent/graph.py MEMORY,
+    and its turns: web/history.py). */
+function newThread() {
+  return window.crypto && crypto.randomUUID ? crypto.randomUUID() : `t${Date.now()}${Math.random()}`;
+}
+
+/** The composer's hint: the examples on wide screens, "Ask a follow-up…" on phones
+    (the long one wraps there). */
+function composerPlaceholder() {
+  $("chat-input").placeholder = phone.matches ? t("chatPlaceholderShort") : t("chatPlaceholder");
+}
+
+/** Say something once to screen readers (a polite live region). */
+function announce(text) {
+  $("announce").textContent = "";
+  setTimeout(() => { $("announce").textContent = text; }, 50);  // a change, even for the same text
+}
+
 // ===== Screens and the address bar =====
-/** Which screen the address asks for: /browse, / with a query (Results), else Home. */
+/** Which screen the address asks for: /browse; / with a query or a conversation (the
+    chat); else Home. */
 function viewFromUrl() {
   const path = location.pathname.replace(/\/+$/, "") || "/";
   if (path === "/browse") return "browse";
-  return new URLSearchParams(location.search).get("q") ? "results" : "home";
+  const params = new URLSearchParams(location.search);
+  return params.get("q") || params.get("c") ? "chat" : "home";
 }
 
-/** Go to another address inside the page (no reload) and show its screen. fresh: a search
-    the user asked for (it goes into the history and starts a new chat). */
-function navigate(url, { fresh = false } = {}) {
+/** Go to another address inside the page (no reload) and show its screen. */
+function navigate(url) {
   history.pushState(null, "", url);
-  show({ fresh });
+  show();
 }
 
 /** Show the screen the address describes (first load, navigate, back/forward). */
-function show({ fresh = false } = {}) {
+function show() {
   // An old link "/?category=x" (the landing page used to browse): now that is Browse.
   let params = new URLSearchParams(location.search);
   if (viewFromUrl() === "home" && [...params.keys()].length) {
@@ -418,21 +450,45 @@ function show({ fresh = false } = {}) {
   view = viewFromUrl();
   document.body.dataset.view = view;
   closeOverlays(false);
-  formFromUrl(params);
-  updateLinks();
-  document.title = view === "browse" ? `${t("browseTitle")} · ${t("title")}`
-    : view === "results" ? `${params.get("q")} · ${t("title")}` : t("title");
+  if (view === "chat") {
+    openConversation(params);
+    return;
+  }
+  document.title = view === "browse" ? `${t("browseTitle")} · ${t("title")}` : t("title");
   if (view === "home") {
-    stopAgent();
-    resetAi();
     $("home-q").value = "";
     return;
   }
-  // Results: every visit starts a conversation whose first turn is this search.
-  if (view === "results") beginConversation(params.get("q"));
-  runSearch({ fresh, agent: view === "results" });
+  formFromUrl(params);
+  updateLinks();
+  runSearch();
 }
 
+// ===== Language =====
+/** Switch the UI language: static texts, then everything drawn from data again.
+    remember=true (a click on ქარ/EN) saves the choice; the automatic first one is not. */
+function setLanguage(next, remember = false) {
+  lang = next;
+  if (remember) {
+    try { localStorage.setItem("lang", lang); } catch (e) { /* private mode: not remembered */ }
+  }
+  document.documentElement.lang = lang;
+  document.querySelectorAll("[data-i18n]").forEach((node) => { node.textContent = t(node.dataset.i18n); });
+  document.querySelectorAll("[data-i18n-placeholder]").forEach((node) => { node.placeholder = t(node.dataset.i18nPlaceholder); });
+  document.querySelectorAll("[data-i18n-aria]").forEach((node) => { node.setAttribute("aria-label", t(node.dataset.i18nAria)); });
+  document.querySelectorAll(".lang-toggle button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.lang === lang)));
+  if (view === "home") document.title = t("title");
+  composerPlaceholder();
+  updateSortOptions();
+  renderHomeChips();
+  if (meta) { renderFilters(); $("model-name").textContent = t("model")(meta.model); }
+  if (last) renderResults();
+  renderChatAll();
+  if (!$("history-drawer").hidden) renderDrawer();
+}
+
+// ===================================================================== //
+// ===== Browse: plain search and filters (no agent) =====
 /** The current search as URL parameters (what the address bar and /api/search get). */
 function currentParams() {
   const params = new URLSearchParams();
@@ -451,12 +507,6 @@ function currentParams() {
 /** The order a search starts with: the ranking for words, most stores for browsing. */
 function defaultSort(q) { return q ? "relevance" : "stores"; }
 
-/** The address for these parameters on the current screen. */
-function urlFor(params) {
-  const base = view === "browse" ? "/browse" : "/";
-  return params.toString() ? `${base}?${params}` : base;
-}
-
 /** Fill the search form from the address (first load, back/forward). Category and stores
     are read from the address by renderFilters. */
 function formFromUrl(params) {
@@ -464,83 +514,43 @@ function formFromUrl(params) {
   $("min-price").value = params.get("min_price") || "";
   $("max-price").value = params.get("max_price") || "";
   $("in-stock").checked = params.get("in_stock") !== "false";
-  $("live-only").checked = false;
   const sorts = ["relevance", "price", "price_desc", "newest", "stores"];
   $("sort").value = sorts.includes(params.get("sort")) ? params.get("sort") : defaultSort(params.get("q"));
   updateSortOptions();
   if (meta) renderFilters(params);
 }
 
-/** Without a query there is nothing to be relevant to: hide "Best match" ("Relevance" on
-    Browse). Hidden + disabled, because some browsers ignore hidden on <option>. */
+/** Without a query there is nothing to be relevant to: hide "Relevance". Hidden +
+    disabled, because some browsers ignore hidden on <option>. */
 function updateSortOptions() {
   const relevance = $("sort").querySelector('option[value="relevance"]');
-  relevance.textContent = view === "browse" ? t("relevanceBrowse") : t("relevance");
   const noQuery = !$("hq").value.trim();
   relevance.hidden = relevance.disabled = noQuery;
   if (noQuery && $("sort").value === "relevance") $("sort").value = "stores";
 }
 
-/** Point the cross-screen links at the same search: "Browse catalog" from Results keeps
-    the query, "Ask the agent" from Browse asks about it (real hrefs, so a middle click
-    opens them in a new tab). */
+/** "Ask the agent" asks about the same words (a real href, so a middle click opens it in
+    a new tab; a plain click starts the conversation here). */
 function updateLinks() {
-  const params = new URLSearchParams(location.search);
-  params.delete("sort");
-  const q = params.get("q");
-  $("nav-browse").href = view === "results" && q ? `/browse?${params}` : "/browse";
-  const ask = q ? `/?${params}` : "/";
+  const q = new URLSearchParams(location.search).get("q");
+  const ask = q ? `/?${new URLSearchParams({ q })}` : "/";
   $("nav-ask").href = ask;
   $("ask-agent").href = ask;
 }
 
-// ===== Language =====
-/** Switch the UI language: static texts, then everything drawn from data again.
-    remember=true (a click on ქარ/EN) saves the choice; the automatic first one is not. */
-function setLanguage(next, remember = false) {
-  lang = next;
-  if (remember) {
-    try { localStorage.setItem("lang", lang); } catch (e) { /* private mode: not remembered */ }
-  }
-  document.documentElement.lang = lang;
-  document.querySelectorAll("[data-i18n]").forEach((node) => { node.textContent = t(node.dataset.i18n); });
-  document.querySelectorAll("[data-i18n-placeholder]").forEach((node) => { node.placeholder = t(node.dataset.i18nPlaceholder); });
-  document.querySelectorAll("[data-i18n-aria]").forEach((node) => { node.setAttribute("aria-label", t(node.dataset.i18nAria)); });
-  document.querySelectorAll(".lang-toggle button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.lang === lang)));
-  document.title = view === "home" ? t("title") : document.title;
-  updateSortOptions();
-  renderHomeChips();
-  if (meta && view !== "home") renderFilters();
-  if (last) renderResults();
-  renderWeb();
-  renderPick();
-  renderChat();
-  renderQuick();
-  if (chatTab === "history" && view === "results") loadHistory("history-list", "history-clear");
-  if (!$("history-drawer").hidden) loadHistory("drawer-list", "drawer-clear");
-}
-
-// ===== Search =====
-/** Run the current search: page 1 of the catalog results now, then (Results only) the
-    agent's stream. keepStream: a chat turn's stream is already running and brings the
-    agent's answer for this search, so don't restart the agent. Side effects: network
-    requests; the address bar shows the search (replaceState: no new history entry). */
-async function runSearch({ fresh = false, agent = false, keepStream = false } = {}) {
+/** Run the current search: page 1 of the catalog results. Side effects: a request; the
+    address bar shows the search (replaceState: no new history entry). */
+async function runSearch() {
   const seq = ++searchSeq;
   const params = currentParams();
-  history.replaceState(null, "", urlFor(params));
+  history.replaceState(null, "", params.toString() ? `/browse?${params}` : "/browse");
   updateLinks();
-  if (!keepStream) {
-    stopAgent(!(agent && params.has("q")));  // asking the agent again: it answers the chat
-    resetAi();
-    resetWeb();
-  }
   cards = []; page = 1; expanded = new Set();
   $("result-count").textContent = t("searching");
   $("results").setAttribute("aria-busy", "true");
   let data;
   try {
-    data = await fetchPage(params, 1, fresh && params.has("q"));
+    data = await fetchPage(params, 1);
   } catch (e) {
     if (seq !== searchSeq) return;
     last = null;
@@ -557,29 +567,19 @@ async function runSearch({ fresh = false, agent = false, keepStream = false } = 
   page = data.page;
   renderFilters();
   renderResults();
-  // The agent belongs to Results with words; a new search passes its thread and history
-  // row, so the answer lands in the chat and in the history.
-  if (agent && params.has("q") && !keepStream) {
-    const streamParams = new URLSearchParams(params);
-    streamParams.set("thread", thread);
-    if (data.history_id) streamParams.set("history_id", String(data.history_id));
-    openStream(`/api/stream?${streamParams}`, chatHooks());
-  }
 }
 
-/** GET one page of /api/search. record=true: a search the user typed (or a chip, or a
-    history entry) goes into the search history. */
-async function fetchPage(params, n, record = false) {
+/** GET one page of /api/search. */
+async function fetchPage(params, n) {
   const query = new URLSearchParams(params);
   if (n > 1) query.set("page", String(n));
-  if (record) query.set("record", "true");
   const response = await fetch(`/api/search?${query}`);
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   return response.json();
 }
 
-/** "Load more": the next page, added under the rows already shown. Keyboard users land
-    on the first new row. */
+/** "Show more": the next page, added under the cards already shown. Keyboard users land
+    on the first new card. */
 async function loadMore() {
   const seq = searchSeq;
   const button = $("load-more");
@@ -606,47 +606,43 @@ async function loadMore() {
   }
 }
 
-/** A new search typed in a search box (or a chip, or "Did you mean"): start fresh. The
-    category goes back to "All" (a category chosen earlier hid every HDMI cable from a
-    later "HDMI კაბელი" search); price, stores and sort stay. Home and Results ask the
-    agent; Browse stays on Browse. */
+/** A new search typed in a search box, an example chip, or "Did you mean": Home asks the
+    agent (a new conversation); Browse stays on Browse with the category back at "All" (a
+    category chosen earlier hid every HDMI cable from a later "HDMI კაბელი" search); price,
+    stores and sort stay. */
 function freshSearch(q) {
   q = q.trim();
   if (!q) return;
-  const target = view === "browse" ? "browse" : "results";
+  if (view !== "browse") {
+    navigate(`/?${new URLSearchParams({ q })}`);
+    return;
+  }
   $("hq").value = q;
   document.querySelectorAll('input[name="category"]').forEach((r) => { r.checked = r.value === ""; });
-  const params = view === "home" ? new URLSearchParams({ q }) : currentParams();
+  const params = currentParams();
   params.delete("category");
-  params.set("q", q);
   if (params.get("sort") === "stores") params.delete("sort");  // a new query starts from the ranking
-  navigate(`${target === "browse" ? "/browse" : "/"}?${params}`, { fresh: true });
+  navigate(`/browse?${params}`);
 }
 
-/** One line under the match count; error=true makes it red. */
+/** One line under the count; error=true makes it red. */
 function showMessage(text, error = false) {
   $("message").textContent = text || "";
   $("message").classList.toggle("error", error);
   $("message").hidden = !text;
 }
 
-// ===== Filters =====
 /** Category radios and store checkboxes with counts. Categories count this query's cards
-    when the search says so (category_counts), else the catalog's (/api/meta). Results
-    lists the 5 largest, then "Show N more"; Browse lists them all. */
+    when the search says so (category_counts), else the catalog's (/api/meta): every
+    category is listed. Stores: the 5 largest, then "Show N more". */
 function renderFilters(params = new URLSearchParams(location.search)) {
   if (!meta) return;
   const chosen = params.get("category") || "";
-  const counts = last && last.category_counts && view !== "home" ? last.category_counts : meta.categories;
-  let options = counts.map((c) => ({ key: c.key, count: c.count }));
+  const counts = last && last.category_counts ? last.category_counts : meta.categories;
+  const options = counts.map((c) => ({ key: c.key, count: c.count }));
   if (chosen && !options.some((c) => c.key === chosen)) options.push({ key: chosen, count: 0 });
-  if (view === "results") options.sort((a, b) => b.count - a.count);
-  const limit = view === "results" && !showAll.categories ? PAGE_TOP : options.length;
-  // The chosen category always stays visible, even when it is outside the top 5.
-  const visible = options.filter((c, i) => i < limit || c.key === chosen);
-  const box = $("category-options");
-  box.replaceChildren(categoryOption("", null, chosen), ...visible.map((c) => categoryOption(c.key, c.count, chosen)));
-  moreButton($("more-categories"), options.length - limit, showAll.categories);
+  $("category-options").replaceChildren(categoryOption("", null, chosen), ...options.map((c) => categoryOption(c.key, c.count, chosen)));
+  $("more-categories").hidden = true;
 
   const chosenStores = params.getAll("store");
   const stores = meta.stores;
@@ -681,14 +677,12 @@ function moreButton(button, hiddenCount, open) {
   button.setAttribute("aria-expanded", String(open));
 }
 
-// ===== Results: count, message, rows, more, empty =====
-/** Everything below the pick card, from `last` and `cards`. */
+/** The count, the note, the cards, "Show more", the empty state, from `last` and `cards`. */
 function renderResults() {
   if (!last) return;
   const q = $("hq").value.trim();
-  // "239 matches" on Results; "10 results for “Arduino Uno”" or "2,832 products" on Browse.
-  $("result-count").textContent = view === "results" ? t("matches")(last.total, last.top)
-    : q ? t("resultsFor")(last.total, q) : t("products")(last.total);
+  // "10 results for “Arduino Uno”", or "2,832 products" without words.
+  $("result-count").textContent = q ? t("resultsFor")(last.total, q) : t("products")(last.total);
   // What the search had to relax (worded here, in the UI language).
   const p = last.message.params;
   const explain = { over_budget: () => t("over_budget")(p), outside_filters: () => t("outside_filters"),
@@ -696,14 +690,12 @@ function renderResults() {
   showMessage(explain ? explain() : "");
   renderDidYouMean();
   renderList();
-  // "Showing 1–24 of 239" + Load more (Results); "Showing 24 of 2,832" + Show 24 more (Browse).
+  // "Showing 24 of 2,832" + "Show 24 more".
   const more = cards.length < last.total && last.page < last.pages;
   $("more").hidden = !cards.length;
-  $("showing").textContent = view === "results" ? t("showing")(cards.length ? 1 : 0, cards.length, last.total)
-    : t("showingOf")(cards.length, last.total);
+  $("showing").textContent = t("showingOf")(cards.length, last.total);
   $("load-more").hidden = !more;
-  $("load-more").textContent = view === "results" ? t("loadMore")
-    : t("showMore")(Math.min(last.page_size, last.total - cards.length));
+  $("load-more").textContent = t("showMore")(Math.min(last.page_size, last.total - cards.length));
   renderEmpty();
 }
 
@@ -720,36 +712,18 @@ function renderDidYouMean() {
   line.append(`${t("didYouMean")} `, button, "?");
 }
 
-/** The rows (Results, Browse list) or cards (Browse grid). Re-drawn whenever live prices
-    or the pick arrive; the focused control is found again afterwards. */
+/** The cards (grid) or rows (list); the focused control is found again afterwards. */
 function renderList() {
   const list = $("rows");
-  list.classList.toggle("grid", view === "browse" && layout === "grid");
-  let shown = cards;
-  // "Only prices checked live" (Results): a filter on what is loaded, no new request.
-  const liveOnly = view === "results" && $("live-only").checked;
-  if (liveOnly) shown = cards.filter((c) => { const l = liveByUrl[mainOffer(c).url]; return l && l.status === "ok"; });
-  const focus = rememberFocus(list);
-  list.replaceChildren(...shown.map((c) => renderRow(c)));
-  list.hidden = !shown.length;
-  restoreFocus(focus);
-  if (liveOnly && !shown.length && cards.length) showMessage(t("liveOnlyEmpty"));
-}
-
-/** Which row and which of its controls has the keyboard focus (to restore it). */
-function rememberFocus(list) {
+  list.classList.toggle("grid", layout === "grid");
   const active = document.activeElement;
-  if (!active || !list.contains(active)) return null;
-  const row = active.closest(".row");
-  return row ? { id: row.id, cls: active === row ? null : active.className } : null;
-}
-
-function restoreFocus(saved) {
-  if (!saved) return;
-  const row = document.getElementById(saved.id);
-  if (!row) return;
-  const target = saved.cls ? row.querySelector(`[class="${saved.cls}"]`) : row;
-  (target || row).focus({ preventScroll: true });
+  const focus = active && list.contains(active) ? { id: active.closest(".row").id, cls: active.className } : null;
+  list.replaceChildren(...cards.map(renderRow));
+  list.hidden = !cards.length;
+  if (focus && $(focus.id)) {
+    const target = $(focus.id).querySelector(`[class="${focus.cls}"]`) || $(focus.id);
+    target.focus({ preventScroll: true });
+  }
 }
 
 /** The offer a card shows first: its cheapest (in stock) store, else the first. */
@@ -757,30 +731,24 @@ function mainOffer(card) {
   return card.offers.find((o) => o.url === card.cheapest) || card.offers[0];
 }
 
-/** One result row (or Browse card: the same markup, styled as a card by .rows.grid):
-    photo, category, name (a link to the store page), store with its price marker, the
-    price, and Open. A card sold by several stores can show them all ("+2 more stores"). */
-function renderRow(card, isWeb = false) {
+/** One product (a card in the grid, a row in the list: the same markup): photo,
+    category, name (a link to the store page), store with its price marker, the price,
+    and Open. A product several stores sell can list them all ("+2 more stores"). */
+function renderRow(card) {
   const main = mainOffer(card);
-  const live = isWeb ? null : liveByUrl[main.url];
-  const stock = live && live.status === "ok" ? live.in_stock : main.in_stock;
-  const row = el("li", "row" + (stock === false ? " out" : ""));
+  const row = el("li", "row" + (main.in_stock === false ? " out" : ""));
   row.id = card.id;
-  row.tabIndex = -1;  // focusable, so "Compare" and "Load more" can move the focus here
-  row.dataset.urls = card.offers.map((o) => o.url).join(" ");
+  row.tabIndex = -1;  // focusable, so "Show more" can move the focus here
   row.append(renderThumb(card.thumb, card.category));
 
   const body = el("div", "row-body");
-  // Category line, with the agent's tag on its pick and alternative.
   const sub = subcategoryName(card.subcategory);
   const cat = el("p", "row-cat", sub ? `${categoryName(card.category)} › ${sub}` : categoryName(card.category));
-  const tag = rowTag(card);
-  if (tag) cat.append(el("span", "tag", ` · ${tag}`));
   const name = storeLink(markLang(el("a", "row-name", card.name), card.name), main.url);
   const metaLine = el("div", "row-meta");
-  metaLine.append(el("span", "store", main.store), marker(main, live, isWeb));
-  if (stock === false) metaLine.append(el("span", "out-label", t("outOfStock")));
-  // Other stores: a toggle that lists every store's offer under the row.
+  metaLine.append(el("span", "store", main.store), catalogMarker(main));
+  if (main.in_stock === false) metaLine.append(el("span", "out-label", t("outOfStock")));
+  // Other stores: a toggle that lists every store's offer under the product.
   const others = card.offers.length - 1;
   if (others > 0) {
     const toggle = el("button", "link-btn", expanded.has(card.id) ? t("hideStores") : t("moreStores")(others));
@@ -797,84 +765,60 @@ function renderRow(card, isWeb = false) {
   if (others > 0 && expanded.has(card.id)) body.append(renderOffers(card));
   row.append(body);
 
-  // Price and Open: beside the row in a list, pinned to the bottom of a card.
+  // Price and Open: pinned to the bottom of a card, beside a row.
   const foot = el("div", "card-foot");
-  foot.append(priceNode(main, live, isWeb, "row-price"), openButton(main, card.name));
+  foot.append(priceNode(main, "row-price"), openButton(main.url, main.store, card.name));
   row.append(foot);
   return row;
 }
 
-/** Each store's offer of a card: store (a link), marker, "cheapest", stock, price. */
+/** Each store's offer of a product: store (a link), marker, "cheapest", stock, price. */
 function renderOffers(card) {
   const list = el("ul", "offers");
   list.id = `${card.id}-offers`;
   const manyStores = new Set(card.offers.map((o) => o.store)).size >= 2;  // one store's own offers aren't a comparison
   for (const offer of card.offers) {
-    const live = liveByUrl[offer.url];
-    const stock = live && live.status === "ok" ? live.in_stock : offer.in_stock;
     const item = el("li", "offer");
-    item.append(storeLink(el("a", null, offer.store), offer.url), marker(offer, live, false));
+    item.append(storeLink(el("a", null, offer.store), offer.url), catalogMarker(offer));
     if (manyStores && offer.url === card.cheapest) item.append(el("span", "badge", t("cheapest")));
-    if (stock === false) item.append(el("span", "out-label", t("outOfStock")));
-    item.append(priceNode(offer, live, false));
+    if (offer.in_stock === false) item.append(el("span", "out-label", t("outOfStock")));
+    item.append(priceNode(offer));
     list.append(item);
   }
   return list;
 }
 
-/** The agent's tag for a row: on its pick, or on the alternative it offers. */
-function rowTag(card) {
-  const has = (url) => url && card.offers.some((o) => o.url === url);
-  if (ai.pick && has(ai.pick.url)) return t("pickTag");
-  const alt = ai.pick && ai.pick.alternative;
-  if (alt && has(alt.url)) return t("altTag")[alt.kind];
-  return null;
-}
-
-/** The price marker: live (a filled dot: the store page was read just now), or not
-    verified (a hollow ring: the catalog price, a failed live check, or a web result). */
-function marker(offer, live, isWeb) {
-  if (isWeb || offer.source === "web") return el("span", "marker unverified", t("webPrice"));
-  if (live && live.status === "ok") return el("span", "marker live", t("liveNow"));
-  if (live) return el("span", "marker unverified", t("liveFailed"));
+/** Browse's marker: always the catalog price (a hollow ring: Browse reads no store page),
+    with the date it was read as a tooltip ("Price checked yesterday") and for screen
+    readers, which don't read tooltips reliably. */
+function catalogMarker(offer) {
   const node = el("span", "marker unverified", t("catalogPrice"));
-  // When the catalog read this price, as a tooltip ("Price checked yesterday") and for
-  // screen readers, which don't read tooltips reliably.
-  const when = priceChecked(offer);
+  const today = new Date(new Date().toISOString().slice(0, 10));  // midnight UTC today
+  const days = Math.round((new Date(offer.checked) - today) / 86400000);  // ms per day
+  const when = t("checked")(new Intl.RelativeTimeFormat(locale(), { numeric: "auto" }).format(days, "day"));
   node.title = when;
   node.append(el("span", "visually-hidden", ` (${when})`));
   return node;
 }
 
-/** "Price checked yesterday" / "3 days ago" in the UI language. */
-function priceChecked(offer) {
-  const today = new Date(new Date().toISOString().slice(0, 10));  // midnight UTC today
-  const days = Math.round((new Date(offer.checked) - today) / 86400000);  // ms per day
-  return t("checked")(new Intl.RelativeTimeFormat(locale(), { numeric: "auto" }).format(days, "day"));
-}
-
-/** The price: the live one when the store page was read (with "was" when it changed),
-    else the catalog's, muted (not verified). Also a struck-out pre-discount price. */
-function priceNode(offer, live, isWeb, extra = "") {
-  const ok = !isWeb && live && live.status === "ok";
-  const node = el("span", `price ${extra}${ok ? "" : " muted"}`.trim(), money(ok ? live.price : offer.price));
-  const was = ok && live.was !== null && live.was !== undefined ? live.was
-    : offer.original_price && offer.price && offer.original_price > offer.price ? offer.original_price : null;
-  if (was !== null) node.append(el("span", "was", ok ? t("liveWas")(money(was)) : money(was)));
+/** The catalog price, muted (not verified live), with a struck-out pre-discount price. */
+function priceNode(offer, extra = "") {
+  const node = el("span", `price muted ${extra}`.trim(), money(offer.price));
+  if (offer.original_price && offer.price && offer.original_price > offer.price) node.append(el("span", "was", money(offer.original_price)));
   return node;
 }
 
 /** "Open": a 44px button-link to the store page (new tab); its full name says which. */
-function openButton(offer, name) {
-  const link = storeLink(el("a", "btn row-open", t("open")), offer.url);
-  link.append(el("span", "visually-hidden", t("openName")(name, offer.store)));
+function openButton(url, store, name) {
+  const link = storeLink(el("a", "btn row-open", t("open")), url);
+  link.append(el("span", "visually-hidden", t("openName")(name, store)));
   return link;
 }
 
 /** A product photo on a grey tile (lazy, sized so nothing jumps while it loads; 320 px
     on sharp screens), or the category's line icon when there is no photo. */
-function renderThumb(thumb, category, className = "thumb") {
-  const tile = el("div", className + (className === "thumb" ? "" : " thumb"));
+function renderThumb(thumb, category) {
+  const tile = el("div", "thumb");
   if (thumb) {
     const img = el("img");
     img.src = thumb.small;
@@ -907,7 +851,7 @@ function categoryIcon(category) {
 /** Nothing found: what to try next, plus categories to browse instead. */
 function renderEmpty() {
   const box = $("empty");
-  const show = last && last.kind === "none" && !cards.length && !(web && web.status === "ok");
+  const show = last && last.kind === "none" && !cards.length;
   box.hidden = !show;
   if (!show) { box.replaceChildren(); return; }
   const q = $("hq").value.trim();
@@ -923,162 +867,311 @@ function renderEmpty() {
   box.replaceChildren(markLang(el("h2", null, t("none")(q)), q), tips, el("p", "note", t("browseInstead")), chips);
 }
 
-// ===== Web results (Results only) =====
-/** The "From the web (not verified)" section: running, its cards, or why it failed. */
-function renderWeb() {
-  const section = $("web-section");
-  section.hidden = !web;
-  if (!web) return;
-  $("web-status").textContent = web.status === "running" ? t("webSearching")
-    : web.status === "ok" ? "" : t("webUnavailable")(web.reason);
-  const rows = web.status === "ok" ? web.cards.map((c) => renderRow(c, true)) : [];
-  $("web-rows").replaceChildren(...rows);
-  $("web-rows").hidden = !rows.length;
-  if (last) renderEmpty();  // web results answer the request after all
+// ===================================================================== //
+// ===== Chat: one conversation with the agent =====
+/** An empty trace of the agent's steps (the server sends the same shape with each stored
+    answer: web/app.py trace_step). */
+function emptyTrace() { return { catalog: null, live: null, tools: [], fallback: false }; }
+
+/** Open the conversation the address names: ?q= starts a new one with that first
+    message (the address becomes ?c=<thread>); ?c= loads a stored one (or shows the one
+    already open, e.g. after visiting Browse). */
+async function openConversation(params) {
+  const q = params.get("q"), c = params.get("c");
+  if (q) {
+    stopTurn();
+    conv = { thread: newThread(), turns: [], loaded: true, missing: false };
+    history.replaceState(null, "", `/?${new URLSearchParams({ c: conv.thread })}`);
+    renderChatAll();
+    sendTurn(q);
+  } else if (c !== conv.thread) {
+    stopTurn();
+    conv = { thread: c, turns: [], loaded: false, missing: false };
+    renderChatAll();
+    try {
+      const data = await (await fetch(`/api/conversations/${encodeURIComponent(c)}`)).json();
+      if (conv.thread !== c) return;  // another conversation was opened meanwhile
+      conv.turns = data.turns.map(storedTurn);
+      conv.missing = !data.turns.length;
+    } catch (e) {
+      conv.missing = true;
+    }
+    conv.loaded = true;
+    renderChatAll();
+    scrollThread(true);
+  } else {
+    renderChatAll();
+  }
+  loadConversations();
 }
 
-function resetWeb() { web = null; renderWeb(); }
-
-// ===== The agent (server-sent events) =====
-/** Open an event stream (/api/stream, or /api/chat for a chat turn) and handle its
-    events. hooks: done(data) / error() / request(data) for the chat. Events of a stream
-    that was replaced are ignored. */
-function openStream(url, hooks = {}) {
-  const source = new EventSource(url);
-  stream = source;
-  const on = (name, handler) => source.addEventListener(name, (e) => {
-    if (stream === source) handler(JSON.parse(e.data));
-  });
-  on("ai_start", () => startAi());
-  on("agent_catalog", (data) => { flow.catalog = data; stepsChanged(); });
-  on("live", (data) => {
-    // Code's live check of the top results: each offer's price and stock now.
-    flow.live = data;
-    for (const r of data.results) liveByUrl[r.url] = r;
-    stepsChanged();
-    renderList();
-  });
-  on("fallback", () => { flow.fallback = true; stepsChanged(); });
-  on("tool_start", (data) => { toolSteps.push({ ...data, done: null }); stepsChanged(); });
-  on("tool_done", (data) => {
-    const step = toolSteps.find((s) => s.n === data.n);
-    if (step) { step.done = data; stepsChanged(); }
-  });
-  on("web_start", () => { web = { status: "running" }; renderWeb(); });
-  on("web", (data) => { web = data; renderWeb(); });
-  on("ai_done", (data) => {
-    flow.picked = true;
-    if (meta && data.ai_seconds) meta.ai_seconds = data.ai_seconds;
-    finishAi(data);
-    if (hooks.done) hooks.done(data);
-  });
-  on("ai_error", () => { failAi(); if (hooks.error) hooks.error(); });
-  on("request", (data) => { if (hooks.request) hooks.request(data); });  // a chat turn's merged request
-  on("done", () => { source.close(); if (stream === source) stream = null; });
-  // A broken connection: stop (EventSource would reconnect and run the model again).
-  source.onerror = () => {
-    source.close();
-    if (stream !== source) return;
-    stream = null;
-    if (ai.state === "running") { failAi(); if (hooks.error) hooks.error(); }
+/** A stored turn (web/history.py) as the page's turn object. Turns stored before results
+    were kept (2026-11-25) only have the answer's text. */
+function storedTurn(row) {
+  const r = row.result;
+  const done = r || (row.answer ? { text: row.answer } : null);
+  return {
+    id: row.id, message: row.message || row.query, request: row.query, chips: (r && r.chips) || [],
+    trace: (r && r.trace) || emptyTrace(), pending: [], running: false, started: 0,
+    done, error: done ? null : t("noAnswer"), open: false,
   };
 }
 
-/** Close the agent's stream (the server then stops the model). markChat: a chat answer
-    that was still coming says it stopped; false when the next stream answers it instead
-    (a new search, or a filter change, asks the agent again with the same chat hooks). */
-function stopAgent(markChat = true) {
-  if (stream) { stream.close(); stream = null; }
-  const bubble = runningBubble();
-  if (bubble && markChat) { Object.assign(bubble, { running: false, error: t("stopped") }); renderChat(); }
-  clearInterval(aiTimer); aiTimer = null;
-}
+/** The turn still being answered, or null (one question at a time). */
+function runningTurn() { return conv.turns.find((turn) => turn.running) || null; }
 
-/** The agent started: the pick card shows "Working…" with a running timer. */
-function startAi() {
-  ai = { ...idleAi(), state: "running", started: Date.now() };
-  flow = { started: true }; toolSteps = []; liveByUrl = {};
-  pickOpen = false; whyOpen = false;
-  clearInterval(aiTimer);
-  aiTimer = setInterval(() => {
-    const status = $("pick-status");
-    if (status) status.textContent = workingText();
+/** Send a message: a new turn, answered by GET /api/chat. request: the exact request to
+    search (a removed chip, an answer to the agent's question); without it the server
+    merges the message into the conversation's last request (agent/chat.py). Returns
+    whether it was sent (not while another turn is being answered). */
+function sendTurn(message, request = null) {
+  message = message.trim();
+  if (!message || runningTurn() || !conv.thread) return false;
+  const turn = { id: null, message, request: null, chips: [], trace: emptyTrace(), pending: [],
+    running: true, started: Date.now(), done: null, error: null, open: false };
+  conv.turns.push(turn);
+  conv.missing = false;
+  renderChatAll();
+  scrollThread(true);
+  const params = new URLSearchParams({ thread: conv.thread, message });
+  if (request) params.set("request", request);
+  streamTurn(`/api/chat?${params}`, turn);
+  // "Working… 12 s": only the timer text changes every second, not the whole turn.
+  clearInterval(turnTimer);
+  turnTimer = setInterval(() => {
+    const node = document.querySelector(".turn.running .working-text");
+    if (node) node.textContent = workingText(turn);
   }, 1000);
-  renderPick();
-  renderQuick();
+  return true;
 }
 
-/** "Working… 12 s · usually about 35 s" (the median of the last answers, from the server:
-    web/timings.py). */
-function workingText() {
+/** Read one turn's event stream into its turn object, re-drawing the turn after each
+    event. Events of a stream that was replaced are ignored. */
+function streamTurn(url, turn) {
+  const source = new EventSource(url);
+  chatStream = source;
+  const on = (name, handler) => source.addEventListener(name, (e) => {
+    if (chatStream !== source) return;
+    handler(JSON.parse(e.data));
+    updateTurn(turn);
+  });
+  // What is searched: the message merged into the last request, as chips.
+  on("request", (d) => { turn.request = d.text; turn.chips = d.chips || []; turn.id = d.history_id; renderTitle(); });
+  on("agent_catalog", (d) => { turn.trace.catalog = d; });
+  on("live", (d) => {
+    turn.trace.live = { n: d.results.length, changed: d.changed, read: d.results.filter((r) => r.status === "ok").map((r) => r.url) };
+  });
+  on("tool_start", (d) => { turn.pending.push(d); });
+  on("tool_done", (d) => {
+    turn.pending = turn.pending.filter((p) => p.n !== d.n);
+    turn.trace.tools.push({ name: d.name, by: d.by, status: d.status, detail: d.detail });
+  });
+  on("fallback", () => { turn.trace.fallback = true; });
+  on("ai_done", (d) => {
+    if (meta && d.ai_seconds) meta.ai_seconds = d.ai_seconds;
+    turn.done = d;
+    turn.trace = d.trace || turn.trace;
+    finishTurn(turn);
+    announce(d.pick ? `${d.pick.name}, ${money(d.pick.price)}, ${d.pick.store}` : plain(d.text));
+    loadConversations();  // the sidebar shows the new (or updated) conversation
+  });
+  on("ai_error", () => { turn.error = t("aiUnavailable"); finishTurn(turn); announce(turn.error); });
+  on("done", () => { source.close(); if (chatStream === source) chatStream = null; });
+  // A broken connection: stop (EventSource would reconnect and run the model again).
+  source.onerror = () => {
+    source.close();
+    if (chatStream !== source) return;
+    chatStream = null;
+    if (turn.running) { turn.error = t("aiUnavailable"); finishTurn(turn); updateTurn(turn); }
+  };
+}
+
+/** A turn got its answer (or failed): stop its timer; its question's answers move to
+    the bar above the composer on phones. */
+function finishTurn(turn) {
+  turn.running = false;
+  turn.pending = [];
+  clearInterval(turnTimer); turnTimer = null;
+  renderBottomOptions();
+  renderTitle();
+}
+
+/** Close the turn's stream (the server then stops the model); a turn still waiting says
+    it stopped. */
+function stopTurn() {
+  if (chatStream) { chatStream.close(); chatStream = null; }
+  const turn = runningTurn();
+  if (turn) { turn.error = t("stopped"); finishTurn(turn); }
+}
+
+/** "Working… 12 s · usually about 35 s" (the median of the last answers: web/timings.py). */
+function workingText(turn) {
   const usual = (meta && meta.ai_seconds) || 35;
-  return t("working")(Math.round((Date.now() - ai.started) / 1000), usual);
+  return t("working")(Math.round((Date.now() - turn.started) / 1000), usual);
 }
 
-/** The agent answered: the pick card, the rows' tags, the quick refinements. */
-function finishAi(data) {
-  clearInterval(aiTimer); aiTimer = null;
-  ai = { ...ai, state: "done", text: data.text, pick: data.pick || null, link: data.link || null };
-  announce(ai.pick ? `${t("pickLabel")}: ${ai.pick.name}, ${money(ai.pick.price)}, ${ai.pick.store}` : plain(ai.text));
-  renderList();
-  renderPick();
-  renderQuick();
-  stepsChanged();
+/** Everything of the chat screen: title, turns, sidebar, model name, links. */
+function renderChatAll() {
+  renderTitle();
+  renderTurns();
+  renderSidebar();
+  renderBottomOptions();
 }
 
-function failAi() {
-  clearInterval(aiTimer); aiTimer = null;
-  ai = { ...ai, state: "error" };
-  announce(t("aiUnavailable"));
-  renderPick();
+/** The conversation's title ("RTX 5060, then laptops"), in the top bar and the tab. */
+function renderTitle() {
+  const title = conv.turns.length ? titleOf(conv.turns) : t("newChat");
+  $("chat-title").textContent = title;
+  $("chat-title").removeAttribute("lang");
+  markLang($("chat-title"), title);
+  if (view === "chat") document.title = `${title} · ${t("title")}`;
+  // "Open in Browse": the last request, as a plain catalog search.
+  const lastRequest = [...conv.turns].reverse().find((turn) => turn.request);
+  $("open-browse").href = lastRequest ? `/browse?${new URLSearchParams({ q: lastRequest.request })}` : "/browse";
 }
 
-/** Say something once to screen readers (a polite live region; the pick card itself
-    isn't one, or its timer would be read out every second). */
-function announce(text) {
-  $("announce").textContent = "";
-  setTimeout(() => { $("announce").textContent = text; }, 50);  // a change, even for the same text
+/** A conversation's title from its turns: the first request's words (or message), then
+    each later change of computer kind: "RTX 5060, then laptops". */
+function titleOf(turns) {
+  const kindOf = (turn) => ((turn.chips || []).find((c) => c.kind === "kind") || {}).key || null;
+  const first = turns[0];
+  const words = ((first.chips || []).find((c) => c.kind === "terms") || {}).text;
+  let title = words || first.message;
+  let kind = kindOf(first);
+  for (const turn of turns.slice(1)) {
+    const next = kindOf(turn);
+    if (next && next !== kind) {
+      title += t("then")(t("kindMany")[next] || subcategoryName(next.split("/")[1]));
+      kind = next;
+    }
+  }
+  return title.length > 60 ? `${title.slice(0, 57)}…` : title;
 }
 
-function resetAi() {
-  clearInterval(aiTimer); aiTimer = null;
-  ai = idleAi();
-  flow = {}; toolSteps = []; liveByUrl = {};
-  renderPick();
-  renderQuick();
+/** All turns (or "Loading…" / "not in the history any more"). */
+function renderTurns() {
+  const list = $("turns");
+  if (!conv.loaded) { list.replaceChildren(el("li", "chat-empty", t("loading"))); return; }
+  if (conv.missing && !conv.turns.length) { list.replaceChildren(el("li", "chat-empty", t("notFound"))); return; }
+  list.replaceChildren(...conv.turns.map(renderTurn));
+}
+
+/** Re-draw one turn in place (its stream changed it), keeping the view at the bottom when
+    it was there. */
+function updateTurn(turn) {
+  const index = conv.turns.indexOf(turn);
+  const node = $(`turn-${index}`);
+  if (index < 0 || !node) return;
+  const atBottom = nearBottom();
+  const focusedSummary = document.activeElement && node.contains(document.activeElement) && document.activeElement.classList.contains("steps-summary");
+  node.replaceWith(renderTurn(turn, index));
+  if (focusedSummary) $(`turn-${index}`).querySelector(".steps-summary").focus();
+  if (atBottom) scrollThread(true);  // it was at the end: follow the answer as it grows
+}
+
+/** Whether the conversation is scrolled (nearly) to its end. */
+function nearBottom() {
+  const thread = $("thread");
+  return thread.scrollHeight - thread.scrollTop - thread.clientHeight < 80;
+}
+
+/** Scroll the conversation to its end (always=false: only if it is nearly there). */
+function scrollThread(always) {
+  const thread = $("thread");
+  if (always || nearBottom()) thread.scrollTop = thread.scrollHeight;
+}
+
+/** One turn: the user's message, then the agent's: its steps folded into one line (a
+    button unfolds them), "Working…" while it runs, the chips it searched for (when some
+    carried over), and its answer. */
+function renderTurn(turn, index) {
+  const item = el("li", "turn" + (turn.running ? " running" : ""));
+  item.id = `turn-${index}`;
+  item.append(markLang(el("div", "msg-user", turn.message), turn.message));
+  const agent = el("div", "msg-agent");
+
+  // The steps, one line: "✓ Searched catalog · 22 found · 7 prices checked live  ›".
+  const head = el("div", "agent-head");
+  const avatar = el("span", "avatar");
+  avatar.append(icon("chip"));
+  const summary = el("button", "steps-summary");
+  summary.type = "button";
+  summary.setAttribute("aria-expanded", String(turn.open));
+  summary.setAttribute("aria-controls", `steps-${index}`);
+  if (!turn.running) summary.append(icon(turn.error && !turn.done ? "dash" : "check", `icon${turn.done ? " ok" : ""}`));
+  summary.append(summaryText(turn), icon("chevron-right", "icon chev"));
+  summary.addEventListener("click", () => { turn.open = !turn.open; updateTurn(turn); });
+  head.append(avatar, summary);
+  const detail = el("div", "steps-detail");
+  detail.id = `steps-${index}`;
+  detail.hidden = !turn.open;
+  detail.append(renderSteps(stepsOf(turn)));
+  agent.append(head, detail);
+
+  if (turn.running) {
+    const working = el("div", "working");
+    const bar = el("div", "progress");
+    bar.setAttribute("aria-hidden", "true");
+    working.append(el("p", "working-text", workingText(turn)), bar);
+    agent.append(working);
+  }
+  // "Searching for: Laptop × RTX 5060 × ≤ 2,000 ₾ ×" when something carried over (or the
+  // agent widened the search): each chip can be removed.
+  const carried = turn.chips.some((c) => !c.new);
+  if (turn.chips.length && ((index > 0 && carried) || (turn.done && turn.done.clarify))) agent.append(renderConstraints(turn));
+  if (turn.done) agent.append(...renderAnswer(turn));
+  else if (turn.error) agent.append(el("p", "answer error", turn.error));
+  item.append(agent);
+  return item;
+}
+
+/** The folded steps line, from the trace: what was searched, how many found, prices
+    checked live, the web; or "no exact match · widened the search". While running: the
+    step in progress. */
+function summaryText(turn) {
+  if (turn.running) {
+    const steps = stepsOf(turn);
+    const current = [...steps].reverse().find((s) => s.state === "running") || steps[steps.length - 1];
+    return current ? current.text : t("flow").catalogRunning;
+  }
+  const s = t("summary"), trace = turn.trace, parts = [];
+  const kind = (turn.chips.find((c) => c.kind === "kind") || {}).key;
+  parts.push(kind ? s.searchedKind(t("kindMany")[kind] || subcategoryName(kind.split("/")[1])) : s.searched);
+  if (turn.done && turn.done.clarify) {
+    parts.push(s.noExact, s.widened);
+  } else {
+    if (trace.catalog) parts.push(s.found(trace.catalog.total));
+    if (trace.live && trace.live.n) parts.push(s.live(trace.live.n));
+    const webCall = trace.tools.find((x) => x.name === "search_web");
+    if (webCall) parts.push(webCall.status === "ok" ? s.web(webCall.detail.count) : s.webNone);
+    if (trace.fallback) parts.push(s.fallback);
+  }
+  return parts.join(" · ");
 }
 
 /** The agent's steps as data: [{text, state: ok | none | running}]. ok = found something
     (a check icon), none = found nothing (a dash), running = still going ("…"). */
-function agentSteps() {
-  const f = t("flow"), steps = [];
-  if (!flow.started) return steps;
-  if (flow.catalog) steps.push({ text: f.catalog(flow.catalog.total), state: flow.catalog.total ? "ok" : "none" });
-  else steps.push({ text: f.catalogRunning, state: "running" });
-  if (flow.live) {
-    const read = flow.live.results.filter((r) => r.status === "ok").length;
-    steps.push({ text: f.live(flow.live.results.length, flow.live.changed), state: read ? "ok" : "none" });
-  } else if (flow.catalog && flow.catalog.total) {
-    steps.push({ text: f.liveRunning(Math.min(5, flow.catalog.total)), state: "running" });
+function stepsOf(turn) {
+  const f = t("flow"), trace = turn.trace, steps = [];
+  if (trace.catalog) steps.push({ text: f.catalog(trace.catalog.total), state: trace.catalog.total ? "ok" : "none" });
+  else if (turn.running) steps.push({ text: f.catalogRunning, state: "running" });
+  if (trace.live) steps.push({ text: f.live(trace.live.n, trace.live.changed), state: trace.live.read.length ? "ok" : "none" });
+  else if (turn.running && trace.catalog && trace.catalog.total) steps.push({ text: f.liveRunning(Math.min(5, trace.catalog.total)), state: "running" });
+  for (const d of trace.tools) {  // the model's tool calls (and code's guardrail search)
+    if (d.name === "search_web") steps.push(d.status === "ok" ? { text: f.web(d.detail.count), state: "ok" } : { text: f.webNone, state: "none" });
+    else if (d.name === "search_catalog" && d.status === "ok") steps.push({ text: f.again(d.detail.shown), state: d.detail.shown ? "ok" : "none" });
+    else if (d.name === "check_price" && d.status !== "refused") steps.push({ text: f.price(d.detail.store || hostOf(d.detail.url)), state: d.status === "ok" ? "ok" : "none" });
   }
-  for (const step of toolSteps) {  // the model's tool calls (and code's guardrail search)
-    const d = step.done;
-    if (step.name === "search_web") {
-      steps.push(!d ? { text: f.webRunning, state: "running" }
-        : d.status === "ok" ? { text: f.web(d.detail.count), state: "ok" } : { text: f.webNone, state: "none" });
-    } else if (step.name === "search_catalog" && d && d.status === "ok") {
-      steps.push({ text: f.again(d.detail.shown), state: d.detail.shown ? "ok" : "none" });
-    } else if (step.name === "check_price" && d && d.status !== "refused") {
-      steps.push({ text: f.price(d.detail.store || hostOf(step.args.url)), state: d.status === "ok" ? "ok" : "none" });
-    }
+  for (const p of turn.pending) {
+    steps.push({ text: p.name === "search_web" ? f.webRunning : p.name === "check_price" ? f.priceRunning(hostOf(p.args.url)) : f.againRunning, state: "running" });
   }
-  if (flow.picked) steps.push({ text: flow.fallback ? f.fallback : f.picked, state: "ok" });
-  else if (flow.live && ai.state === "running") steps.push({ text: f.thinking, state: "running" });
+  if (turn.done) steps.push({ text: trace.fallback ? f.fallback : f.picked, state: "ok" });
+  else if (turn.running && trace.live && !turn.pending.length) steps.push({ text: f.thinking, state: "running" });
   return steps;
 }
 
 /** The steps as an ordered list in 12px mono: "✓ Catalog · 14 found → ✓ 5 prices checked
-    live · 0 changed → — Web · nothing usable → ✓ Picked". */
+    live · 0 changed → – Web · nothing usable → ✓ Picked". */
 function renderSteps(steps) {
   const list = el("ol", "steps");
   steps.forEach((step, i) => {
@@ -1091,336 +1184,242 @@ function renderSteps(steps) {
   return list;
 }
 
-/** A step started or ended: the pick card and the chat's waiting bubble show it. */
-function stepsChanged() {
-  renderPick();
-  const bubble = runningBubble();
-  if (bubble) { bubble.steps = agentSteps(); renderChat(); }
+/** A chip's label: "Laptop", "RTX 5060", "≤ 2,000 ₾" (≈ for "around"). */
+function chipLabel(chip) {
+  if (chip.kind === "kind") return cap(t("kindOne")[chip.key] || subcategoryName(chip.key.split("/")[1]));
+  if (chip.kind === "budget") return `${chip.intent === "around" ? "≈" : "≤"} ${budgetText(chip.amount)}`;
+  return chip.text;
 }
 
-// ===== The agent's pick card (Results) =====
-/** The pick card in its current state: working (timer and the steps so far), failed,
-    nothing fits, or the pick (photo, store, name, reason, price, live badge, actions,
-    the alternative, the steps). Phones fold the steps behind "N steps · how?". */
-function renderPick() {
-  const box = $("pick");
-  if (view !== "results" || ai.state === "idle") { box.hidden = true; box.replaceChildren(); return; }
-  box.hidden = false;
-  box.classList.toggle("open", pickOpen);
-  box.classList.toggle("why-open", whyOpen);
-  const steps = agentSteps();
-
-  // Top row: label, the model's name, and (phones) the steps toggle.
-  const top = el("div", "pick-top");
-  const label = el("h2", "pick-label", t("pickLabel"));
-  label.id = "pick-label";
-  top.append(label);
-  if (meta && meta.model) top.append(el("span", "pick-model", t("model")(meta.model)));
-  const toggle = el("button", "steps-toggle", t("stepsHow")(steps.length));
-  toggle.type = "button";
-  toggle.setAttribute("aria-expanded", String(pickOpen));
-  toggle.setAttribute("aria-controls", "pick-more");
-  toggle.append(icon("chevron"));
-  toggle.addEventListener("click", () => { pickOpen = !pickOpen; renderPick(); $("pick").querySelector(".steps-toggle").focus(); });
-  top.append(toggle);
-  const parts = [top];
-
-  if (ai.state === "running") {
-    const status = el("p", "pick-status", workingText());
-    status.id = "pick-status";
-    const bar = el("div", "progress");
-    bar.setAttribute("aria-hidden", "true");
-    parts.push(status, bar);
-  } else if (ai.state === "error") {
-    parts.push(el("p", "pick-text", t("aiUnavailable")));
-  } else if (!ai.pick) {
-    parts.push(markLang(el("p", "pick-text", plain(ai.text)), ai.text));  // nothing fits
-  } else {
-    parts.push(...pickBody(ai.pick));
+/** "Searching for [Laptop ×] [RTX 5060 ×] [≤ 2,000 ₾ ×]": the new chip filled, the
+    carried ones white, and a line saying what carried over. Removing a chip asks again
+    without it (the exact request: the other chips' words). */
+function renderConstraints(turn) {
+  const box = el("div", "constraints");
+  const row = el("div", "constraints-row");
+  row.append(el("span", "constraints-label", t("searchingFor")));
+  const busy = !!runningTurn();
+  for (const chip of turn.chips) {
+    const label = chipLabel(chip);
+    const node = markLang(el("span", "cchip" + (chip.new ? " new" : "")), label);
+    node.append(el("span", chip.kind === "budget" ? "mono" : null, label));
+    const remove = el("button");
+    remove.type = "button";
+    remove.setAttribute("aria-label", t("removeChip")(label));
+    remove.disabled = busy || turn.chips.length < 2;  // something must stay to search for
+    remove.append(icon("x"));
+    remove.addEventListener("click", () => {
+      const rest = turn.chips.filter((c) => c !== chip).map((c) => c.text).join(" ");
+      sendTurn(t("without")(label), rest);
+    });
+    node.append(remove);
+    row.append(node);
   }
-  // The steps row (and on phones, the why text) under the card.
-  const more = el("div", "pick-more");
-  more.id = "pick-more";
-  more.append(renderSteps(steps));
-  parts.push(more);
-  box.replaceChildren(...parts);
+  box.append(row);
+  const carried = turn.chips.filter((c) => !c.new).map((c) => (c.kind === "budget" ? t("theBudget") : chipLabel(c)));
+  if (carried.length) {
+    const list = carried.length > 1 ? `${carried.slice(0, -1).join(", ")}${t("and")}${carried[carried.length - 1]}` : carried[0];
+    box.append(el("p", "note", t("carried")(cap(list))));
+  }
+  return box;
 }
 
-/** The pick itself: body, actions, why, alternative. */
-function pickBody(p) {
-  const body = el("div", "pick-body");
-  body.append(renderThumb(p.thumb, p.category, "pick-photo"));
-  const info = el("div", "pick-info");
-  info.append(el("p", "pick-store", p.store), markLang(el("h3", "pick-name", p.name), p.name),
-    el("p", "pick-reason", reasonText(p)));
-  const priceBox = el("div", "pick-price-box");
-  priceBox.append(el("p", "pick-price", money(p.price)), pickMarker(p));
-  body.append(info, priceBox);
-
-  // Actions: open the store page; why (the agent's own sentence); compare (scrolls to the
-  // alternative's row, when it is on the page).
-  const actions = el("div", "pick-actions");
-  const open = storeLink(el("a", "btn btn-light", t("openAt")(p.store)), p.url);
-  open.append(icon("external"));
-  const why = el("button", "btn btn-outline", t("why"));
-  why.type = "button";
-  why.setAttribute("aria-expanded", String(whyOpen));
-  why.setAttribute("aria-controls", "pick-why");
-  why.addEventListener("click", () => { whyOpen = !whyOpen; renderPick(); $("pick").querySelector(".btn-outline").focus(); });
-  actions.append(open, why);
-  const alt = p.alternative;
-  const altRow = alt ? rowWithUrl(alt.url) : null;
-  if (altRow) {
-    const compare = el("button", "btn btn-outline", t("compare")[alt.kind]);
-    compare.type = "button";
-    compare.addEventListener("click", () => flashRow(rowWithUrl(alt.url)));
-    actions.append(compare);
+/** The agent's answer: its sentence (the pick's name in bold), the pick and its
+    alternative as cards, "See all N matches →"; or, when nothing fit the budget, the two
+    closest options and a question with answers (agent/clarify.py). */
+function renderAnswer(turn) {
+  const d = turn.done, parts = [];
+  const read = (turn.trace.live && turn.trace.live.read) || [];
+  if (d.clarify) {
+    const c = d.clarify, words = t("clarify");
+    const one = t("kindOne")[c.kind] || subcategoryName(c.kind.split("/")[1]);
+    const many = t("kindMany")[c.kind] || one;
+    const budget = budgetText(c.amount);
+    parts.push(markLang(el("p", "answer", words.text(one, many, c.terms, budget, money(c.from_price))), c.terms));
+    const pair = el("div", "pcards");
+    if (c.keep_terms) pair.append(productCard(c.keep_terms, words.keepTerms(c.terms), false, read));
+    if (c.keep_budget) pair.append(productCard(c.keep_budget, words.keepBudget(budget, c.weaker), false, read));
+    parts.push(pair, el("p", "question", words.question(c.terms, budget)), renderOptions(turn));
+    return parts;
   }
-  const whyText = markLang(el("p", "pick-why", plain(ai.text)), ai.text);
-  whyText.id = "pick-why";
-  const parts = [body, actions, whyText];
-
-  // The alternative strip: "Best value: … 1,299.00 ₾" (a link to its store page).
-  if (alt) {
-    const strip = storeLink(el("a", "pick-alt"), alt.url);
-    const what = el("span");
-    what.append(el("span", "pick-alt-label", `${t("altLabel")[alt.kind]} `), markLang(el("span", "pick-alt-name", alt.name), alt.name));
-    strip.append(what, el("span", "price", money(alt.price)));
-    parts.push(strip);
+  parts.push(answerText(d));
+  if (d.pick) {
+    const pair = el("div", "pcards");
+    pair.append(productCard(d.pick, pickLabel(d.pick), true, read));
+    const alt = d.pick.alternative;
+    if (alt) {
+      const saving = alt.saving !== null && alt.saving !== undefined ? money(alt.saving) : "";
+      pair.append(productCard(alt, alt.kind === "value" ? t("altLabel").value(saving, alt.share) : t("altLabel").cheaper(saving), false, read));
+    }
+    parts.push(pair);
+  }
+  if (d.total && turn.request) {
+    const all = el("a", "see-all", t("seeAll")(d.total));
+    all.href = `/browse?${new URLSearchParams({ q: turn.request })}`;
+    all.dataset.nav = "";
+    parts.push(all);
   }
   return parts;
 }
 
-/** The pick's one-line reason, worded here from the server's facts (pick_json in
-    web/app.py), in the UI language. */
-function reasonText(p) {
-  const r = t("reasons");
-  let text;
-  if (p.over !== null && p.over !== undefined) text = r.over(money(p.over));
-  else if (p.reason === "budget_cheapest") text = r.budgetCheapest;
-  else if (p.reason.startsWith("budget_")) {
-    if (p.decided_by === "performance") text = r.budgetPerf;
-    else if (p.decided_by && p.decided_by !== "price") {
-      text = r.budgetSpec(lang === "ka" ? SPEC_KA[p.decided_by] || p.decided_by : p.decided_by, p.detail);
-    } else text = r.budget;
-  } else if (p.reason === "most_stores") text = r.most_stores(p.stores);
-  else text = r[p.reason] || r.best_match;
-  return p.web ? `${text} ${r.web}` : text;
+/** The answer sentence, written by code from the catalog (agent/graph.py), without "[n]",
+    with the pick's name in bold. */
+function answerText(d) {
+  const text = plain(d.text);
+  const para = markLang(el("p", "answer"), text);
+  const name = d.pick && d.pick.name;
+  const at = name ? text.indexOf(name) : -1;
+  if (at < 0) { para.textContent = text; return para; }
+  para.append(text.slice(0, at), el("strong", null, name), text.slice(at + name.length));
+  return para;
 }
 
-/** The pick's badge: checked live just now, or the catalog / web price (hollow ring). */
-function pickMarker(p) {
-  if (p.web) return el("span", "marker unverified", t("webPrice"));
-  if (p.checked) return el("span", `marker ${p.in_stock === false ? "unverified" : "live"}`, p.in_stock === false ? t("pickLiveOut") : t("pickLive"));
-  return el("span", "marker unverified", t("pickCatalog"));
+/** The pick card's label, from the reason code the facts support. */
+function pickLabel(p) {
+  const labels = t("labels");
+  if (p.web) return labels.web;
+  if (p.over !== null && p.over !== undefined) return labels.over;
+  if (p.reason === "budget_cheapest") return labels.budget_cheapest;
+  if (p.reason.startsWith("budget_")) return labels.budget;
+  return labels[p.reason] || labels.best_match;
 }
 
-/** The row on the page that offers this URL, or null. */
-function rowWithUrl(url) {
-  return [...document.querySelectorAll("#rows .row")].find((r) => r.dataset.urls.split(" ").includes(url)) || null;
+/** One product as a chat card: photo, label, name (a link), store with its price marker,
+    the price, Open. best: the pick (an ink border). read: the store pages read live. */
+function productCard(p, label, best, read) {
+  const card = el("article", "pcard" + (best ? " best" : ""));
+  card.append(renderThumb(p.thumb, p.category));
+  const body = el("div", "pcard-body");
+  body.append(el("p", "pcard-label", label), storeLink(markLang(el("a", "pcard-name", p.name), p.name), p.url));
+  const live = !p.web && (p.checked || read.includes(p.url));
+  const metaLine = el("p", "pcard-meta");
+  const marker = p.web ? el("span", "marker unverified", t("webPrice"))
+    : live && p.in_stock === false ? el("span", "marker unverified", t("outNow"))
+    : el("span", `marker ${live ? "live" : "unverified"}`, live ? t("livePrice") : t("catalogPrice"));
+  metaLine.append(el("span", null, p.store), marker);
+  body.append(metaLine);
+  const foot = el("div", "pcard-foot");
+  foot.append(el("span", `price${live ? "" : " muted"}`, money(p.price)), openButton(p.url, p.store, p.name));
+  card.append(body, foot);
+  return card;
 }
 
-/** Bring a row into view, tint it for a moment, and move the focus there. */
-function flashRow(row) {
-  if (!row) return;
-  row.scrollIntoView({ behavior: reducedMotion() ? "auto" : "smooth", block: "center" });
-  row.classList.add("flash");
-  setTimeout(() => row.classList.remove("flash"), 1600);
-  row.focus({ preventScroll: true });
-}
-
-// ===== Refine chat (Results) =====
-/** A new conversation id (the server keeps each thread's memory: agent/graph.py MEMORY). */
-function newThread() {
-  return window.crypto && crypto.randomUUID ? crypto.randomUUID() : `t${Date.now()}${Math.random()}`;
-}
-
-/** A new conversation whose first turn is this search (the agent's answer fills it in). */
-function beginConversation(q) {
-  stopAgent();
-  thread = newThread();
-  chatLog = q ? [{ role: "user", text: q }, { role: "agent", running: true, steps: [] }] : [];
-  renderChat();
-}
-
-/** The chat's agent message still waiting for its answer, or null. */
-function runningBubble() {
-  for (let i = chatLog.length - 1; i >= 0; i--) if (chatLog[i].role === "agent" && chatLog[i].running) return chatLog[i];
-  return null;
-}
-
-/** What a stream tells the chat: the answer (or the failure) of its waiting message. */
-function chatHooks() {
-  return {
-    done: (data) => finishBubble({ text: data.text, link: data.link }),
-    error: () => finishBubble({ error: t("aiUnavailable") }),
-  };
-}
-
-function finishBubble(result) {
-  const bubble = runningBubble();
-  if (!bubble) return;
-  Object.assign(bubble, result, { running: false, steps: agentSteps() });
-  renderChat();
-}
-
-/** The conversation: the user's messages on the right (accent), the agent's on the left
-    (its steps in mono, then its answer and a link to the store page). */
-function renderChat() {
-  const log = $("chat-log");
-  if (!chatLog.length) {
-    log.replaceChildren(el("li", "empty-note", t("chatEmpty")));
-  } else {
-    log.replaceChildren(...chatLog.map((b) => {
-      const item = el("li", `bubble ${b.role}`);
-      if (b.role === "user") {
-        item.append(b.text);
-        return markLang(item, b.text);
-      }
-      if (b.steps && b.steps.length) item.append(renderSteps(b.steps));
-      if (b.running) item.append(el("p", "bubble-text muted", t("agentWorking")));
-      else if (b.error) item.append(el("p", "bubble-text failed", b.error));
-      else {
-        item.append(markLang(el("p", "bubble-text", plain(b.text)), b.text));
-        if (b.link && /^https?:\/\//.test(b.link.url)) item.append(storeLink(el("a", null, t("openAt")(b.link.store)), b.link.url));
-      }
-      return item;
-    }));
-  }
-  const body = log.closest(".chat-body");
-  if (body) body.scrollTop = body.scrollHeight;
-  // Phones: "Show conversation (3)" opens the messages as a sheet.
-  $("chat-expand").textContent = t("conversation")(chatLog.length);
-  $("chat-expand").hidden = !chatLog.length;
-}
-
-/** Quick refinements above the chat box, from the pick: "Cheaper?", "Under 1,300 ₾",
-    "Only MSI" (agent/chat.py merges each into the last request). */
-function renderQuick() {
-  const box = $("quick-chips");
-  const p = ai.state === "done" ? ai.pick : null;
-  const q = t("quick"), texts = [];
-  if (p && p.price) {
-    texts.push(q.cheaper, q.under(roundDown(p.price * 0.8)));
-    if (p.brand) texts.push(q.only(p.brand));
-  }
-  box.replaceChildren(...texts.map((text) => {
+/** The answers to the agent's question, as chips: each runs its exact request. */
+function renderOptions(turn) {
+  const box = el("div", "options");
+  const c = turn.done.clarify, words = t("clarify");
+  const budget = budgetText(c.amount);
+  for (const option of c.options) {
+    const text = option.key === "raise_budget" ? words.raise_budget(c.terms)
+      : option.key === "keep_budget" ? words.keep_budget(budget) : words.chip_ok(option.chip);
     const chip = markLang(el("button", "chip", text), text);
     chip.type = "button";
-    chip.addEventListener("click", () => sendChat(text));
-    return chip;
-  }));
-  box.hidden = !texts.length;
-}
-
-/** A round budget just below a price: 1,319 -> 1,300; 43.2 -> 43 (two significant digits). */
-function roundDown(value) {
-  const step = 10 ** Math.max(0, Math.floor(Math.log10(Math.max(value, 1))) - 1);
-  return Math.max(1, Math.floor(value / step) * step);
-}
-
-/** Send a chat message: it refines the conversation's last request on the server
-    (agent/chat.py); the page then shows the results for the merged request, and the
-    agent's steps and answer arrive in the chat and on the pick card. */
-function sendChat(text) {
-  text = text.trim();
-  if (!text || runningBubble()) return;  // one question at a time
-  $("chat-input").value = "";
-  if (!thread) thread = newThread();
-  stopAgent();
-  resetAi(); resetWeb();
-  chatLog.push({ role: "user", text }, { role: "agent", running: true, steps: [] });
-  renderChat();
-  const params = currentParams();
-  params.delete("q");
-  params.set("thread", thread);
-  params.set("message", text);
-  openStream(`/api/chat?${params}`, {
-    ...chatHooks(),
-    // What is searched now: the rows show it (this stream brings the agent's answer).
-    request: (data) => { $("hq").value = data.text; updateSortOptions(); runSearch({ keepStream: true }); },
-  });
-}
-
-/** The chat column's tab: the conversation, or the search history. */
-function selectTab(tab) {
-  chatTab = tab;
-  for (const name of ["refine", "history"]) {
-    const button = $(`tab-${name}`);
-    button.setAttribute("aria-selected", String(name === tab));
-    button.tabIndex = name === tab ? 0 : -1;  // roving tabindex: arrow keys move between tabs
-    $(`panel-${name}`).hidden = name !== tab;
+    chip.disabled = !!runningTurn();
+    chip.addEventListener("click", () => sendTurn(text, option.request));
+    box.append(chip);
   }
-  if (tab === "history") loadHistory("history-list", "history-clear");
+  return box;
 }
 
-// ===== Search history =====
-/** "5 minutes ago" in the UI language. */
-function timeAgo(iso) {
-  const seconds = (Date.now() - Date.parse(iso)) / 1000;
-  const format = new Intl.RelativeTimeFormat(locale(), { numeric: "auto" });
-  if (seconds < 60) return format.format(-Math.round(seconds), "second");
-  if (seconds < 3600) return format.format(-Math.round(seconds / 60), "minute");
-  if (seconds < 86400) return format.format(-Math.round(seconds / 3600), "hour");
-  return format.format(-Math.round(seconds / 86400), "day");
+/** Phones: the latest question's answers sit above the composer (not in the turn). */
+function renderBottomOptions() {
+  const box = $("bottom-options");
+  const lastTurn = conv.turns[conv.turns.length - 1];
+  if (lastTurn && lastTurn.done && lastTurn.done.clarify && view === "chat") {
+    box.replaceChildren(...renderOptions(lastTurn).children);
+  } else {
+    box.replaceChildren();
+  }
 }
 
-/** Fill a history list (the chat tab or the drawer): each search or chat message with its
-    time and the agent's answer; a click repeats it with its filters, × deletes it. */
-async function loadHistory(listId, clearId) {
-  const list = $(listId);
-  let items;
+// ===== Conversations: the sidebar and the history drawer =====
+/** GET /api/conversations, then re-draw the lists that show them. */
+async function loadConversations() {
   try {
-    items = (await (await fetch("/api/history")).json()).items;
+    convList = (await (await fetch("/api/conversations")).json()).items;
   } catch (e) {
-    list.replaceChildren(el("li", "empty-note", t("serverDown")));
-    return;
+    convList = [];
   }
-  $(clearId).hidden = !items.length;
-  if (!items.length) { list.replaceChildren(el("li", "empty-note", t("historyEmpty"))); return; }
-  list.replaceChildren(...items.map((item) => {
+  renderSidebar();
+  if (!$("history-drawer").hidden) renderDrawer();
+}
+
+/** "Today" / "Yesterday" / "Earlier" for a time (the viewer's own calendar days). */
+function dayGroup(iso) {
+  const day = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const days = Math.round((day(new Date()) - day(new Date(iso))) / 86400000);  // ms per day
+  return days <= 0 ? "today" : days === 1 ? "yesterday" : "earlier";
+}
+
+/** The sidebar: conversations grouped by day, the open one marked. */
+function renderSidebar() {
+  const box = $("conversations");
+  const groups = { today: [], yesterday: [], earlier: [] };
+  for (const item of convList) if (item.turns.length) groups[dayGroup(item.updated_at)].push(item);
+  const parts = [];
+  for (const key of ["today", "yesterday", "earlier"]) {
+    if (!groups[key].length) continue;
+    parts.push(el("h2", "conv-group", t(key)));
+    const list = el("ul", "conv-list");
+    for (const item of groups[key]) {
+      const title = titleOf(item.turns);
+      const link = markLang(el("a", "conv-link", title), title);
+      link.href = `/?${new URLSearchParams({ c: item.thread })}`;
+      link.dataset.nav = "";
+      if (item.thread === conv.thread) link.setAttribute("aria-current", "page");
+      const li = el("li");
+      li.append(link);
+      list.append(li);
+    }
+    parts.push(list);
+  }
+  box.replaceChildren(...parts);
+}
+
+/** The History drawer (Home and Browse): conversations with their time; × deletes one. */
+function renderDrawer() {
+  const list = $("drawer-list");
+  $("drawer-clear").hidden = !convList.length;
+  if (!convList.length) { list.replaceChildren(el("li", "empty-note", t("historyEmpty"))); return; }
+  const format = new Intl.RelativeTimeFormat(locale(), { numeric: "auto" });
+  list.replaceChildren(...convList.map((item) => {
     const row = el("li", "history-item");
-    const open = el("button", "history-open");
-    open.type = "button";
-    const said = item.kind === "chat" && item.message ? item.message : item.query;
-    open.append(markLang(el("span", "history-query", said), said));
-    if (item.kind === "chat" && item.message && item.message !== item.query) open.append(el("span", "history-meta", t("searchedFor")(item.query)));
-    open.append(el("span", "history-meta", timeAgo(item.created_at)));
-    if (item.answer) open.append(markLang(el("span", "history-answer", plain(item.answer).slice(0, 160)), item.answer));
-    open.addEventListener("click", () => { closeOverlays(false); navigate(`/?${new URLSearchParams(item.params)}`, { fresh: true }); });
+    const title = titleOf(item.turns);
+    const open = el("a", "history-open");
+    open.href = `/?${new URLSearchParams({ c: item.thread })}`;
+    open.dataset.nav = "";
+    open.append(markLang(el("span", "history-query", title), title));
+    const minutes = Math.round((Date.now() - Date.parse(item.updated_at)) / 60000);
+    const when = minutes < 60 ? format.format(-minutes, "minute") : minutes < 1440 ? format.format(-Math.round(minutes / 60), "hour")
+      : format.format(-Math.round(minutes / 1440), "day");
+    open.append(el("span", "history-meta", when));
     const remove = el("button", "icon-btn history-delete");
     remove.type = "button";
     remove.setAttribute("aria-label", t("deleteEntry"));
     remove.append(icon("x"));
     remove.addEventListener("click", async () => {
-      await fetch(`/api/history/${item.id}`, { method: "DELETE" });
-      loadHistory(listId, clearId);
+      await fetch(`/api/conversations/${encodeURIComponent(item.thread)}`, { method: "DELETE" });
+      loadConversations();
     });
     row.append(open, remove);
     return row;
   }));
 }
 
-async function clearHistory(listId, clearId) {
-  if (!window.confirm(t("clearConfirm"))) return;
-  await fetch("/api/history", { method: "DELETE" });
-  loadHistory(listId, clearId);
-}
-
-/** "History" in the header: on Results the chat column's tab (a sheet on phones);
-    elsewhere a drawer. */
+/** "History" in the header (Home, Browse): the conversations in a drawer. */
 function openHistory() {
-  if (view === "results") {
-    selectTab("history");
-    if (phone()) setChatOpen(true);
-    else { $("chat").scrollIntoView({ block: "nearest" }); $("tab-history").focus(); }
-    return;
-  }
   lastFocus = document.activeElement;
   $("history-drawer").hidden = false;
   $("backdrop").hidden = false;
-  loadHistory("drawer-list", "drawer-clear");
+  renderDrawer();
+  loadConversations();
   $("drawer-close").focus();
+}
+
+async function clearHistory() {
+  if (!window.confirm(t("clearConfirm"))) return;
+  await fetch("/api/history", { method: "DELETE" });
+  loadConversations();
 }
 
 // ===== Sheets (phones) and the drawer =====
@@ -1433,30 +1432,30 @@ function setFiltersOpen(open) {
   else if (lastFocus) lastFocus.focus();
 }
 
-/** The chat sheet (phones): the bottom bar grows into the whole conversation. */
-function setChatOpen(open) {
+/** The conversations sheet (phones): the sidebar slides in over the chat. */
+function setSidebarOpen(open) {
   if (open) lastFocus = document.activeElement;
-  $("chat").classList.toggle("open", open);
-  $("chat-expand").setAttribute("aria-expanded", String(open));
+  $("chat-app").classList.toggle("side-open", open);
+  $("menu-open").setAttribute("aria-expanded", String(open));
   $("backdrop").hidden = !open;
-  if (open) $("chat-close").focus();
+  if (open) $("menu-close").focus();
   else if (lastFocus) lastFocus.focus();
 }
 
 /** Close whatever is open over the page; refocus=true returns the focus to what opened it. */
 function closeOverlays(refocus = true) {
-  const wasOpen = !$("history-drawer").hidden || $("chat").classList.contains("open") || $("filters-col").classList.contains("open");
+  const wasOpen = !$("history-drawer").hidden || $("chat-app").classList.contains("side-open") || $("filters-col").classList.contains("open");
   $("history-drawer").hidden = true;
   $("backdrop").hidden = true;
-  $("chat").classList.remove("open");
-  $("chat-expand").setAttribute("aria-expanded", "false");
+  $("chat-app").classList.remove("side-open");
+  $("menu-open").setAttribute("aria-expanded", "false");
   $("filters-col").classList.remove("open");
   $("filters-open").setAttribute("aria-expanded", "false");
   if (refocus && wasOpen && lastFocus) lastFocus.focus();
 }
 
 // ===== Home =====
-/** The example chips: each runs its query (they all return real matches: eval chips). */
+/** The example chips: each asks the agent (they all return real matches: eval chips). */
 function renderHomeChips() {
   const box = $("home-chips");
   const label = $("try-label");
@@ -1492,42 +1491,34 @@ async function suggestStore(event) {
 
 // ===== Events =====
 function bindEvents() {
-  // Searches: Home's big box, the header's box (Results, Browse).
+  // Searches: Home's big box (asks the agent), the header's box (Browse).
   $("home-search").addEventListener("submit", (e) => { e.preventDefault(); freshSearch($("home-q").value); });
   $("header-search").addEventListener("submit", (e) => { e.preventDefault(); freshSearch($("hq").value); });
 
-  // Links inside the page (logo, Browse, Ask the agent, category chips): no reload. A
-  // modified click (new tab, new window) is left to the browser.
+  // Links inside the page (logo, Browse, Ask the agent, conversations, category chips):
+  // no reload. A modified click (new tab, new window) is left to the browser.
   document.addEventListener("click", (e) => {
-    const link = e.target.closest("a[data-nav], #nav-ask, #ask-agent");
+    const link = e.target.closest("a[data-nav], #nav-ask, #ask-agent, #open-browse");
     if (!link || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
     e.preventDefault();
     const url = new URL(link.href);
-    const asking = link.id === "nav-ask" || link.id === "ask-agent";
-    navigate(url.pathname + url.search, { fresh: asking && url.searchParams.has("q") });
+    navigate(url.pathname + url.search);
   });
 
-  // Filters: a change searches again (Results also asks the agent again); "Only prices
-  // checked live" just filters the rows already loaded.
-  $("filters").addEventListener("change", (e) => {
-    if (e.target.id === "live-only") { showMessage(""); renderList(); return; }
-    runSearch({ agent: view === "results" });
-  });
-  $("filters").addEventListener("submit", (e) => { e.preventDefault(); runSearch({ agent: view === "results" }); });
+  // Browse filters: a change searches again.
+  $("filters").addEventListener("change", () => runSearch());
+  $("filters").addEventListener("submit", (e) => { e.preventDefault(); runSearch(); });
   $("reset-filters").addEventListener("click", () => {
     document.querySelectorAll('input[name="category"]').forEach((r) => { r.checked = r.value === ""; });
     document.querySelectorAll('input[name="store"]').forEach((c) => { c.checked = false; });
     $("min-price").value = ""; $("max-price").value = "";
-    $("in-stock").checked = true; $("live-only").checked = false;
-    runSearch({ agent: view === "results" });
+    $("in-stock").checked = true;
+    runSearch();
   });
-  $("more-categories").addEventListener("click", () => { showAll.categories = !showAll.categories; renderFilters(); });
   $("more-stores").addEventListener("click", () => { showAll.stores = !showAll.stores; renderFilters(); });
-  // The sort only reorders the rows: the agent's answer stays.
-  $("sort").addEventListener("change", () => runSearch({ keepStream: true }));
+  $("sort").addEventListener("change", () => runSearch());
   $("load-more").addEventListener("click", loadMore);
-
-  // Browse: grid or list, remembered.
+  // Grid or list, remembered.
   document.querySelectorAll(".view-toggle button").forEach((b) => b.addEventListener("click", () => {
     layout = b.dataset.layout;
     try { localStorage.setItem("layout", layout); } catch (e) { /* private mode */ }
@@ -1535,40 +1526,33 @@ function bindEvents() {
     renderList();
   }));
 
-  // Header: language, history; phone sheets.
+  // Language (header and sidebar), history, sheets.
   document.querySelectorAll(".lang-toggle button").forEach((b) => b.addEventListener("click", () => setLanguage(b.dataset.lang, true)));
   $("nav-history").addEventListener("click", openHistory);
   $("drawer-close").addEventListener("click", () => closeOverlays());
-  $("drawer-clear").addEventListener("click", () => clearHistory("drawer-list", "drawer-clear"));
+  $("drawer-clear").addEventListener("click", clearHistory);
   $("backdrop").addEventListener("click", () => closeOverlays());
   $("filters-open").addEventListener("click", () => setFiltersOpen(true));
   $("filters-close").addEventListener("click", () => setFiltersOpen(false));
   $("filters-done").addEventListener("click", () => setFiltersOpen(false));
-  $("chat-expand").addEventListener("click", () => setChatOpen(true));
-  $("chat-close").addEventListener("click", () => setChatOpen(false));
+  $("menu-open").addEventListener("click", () => setSidebarOpen(true));
+  $("menu-close").addEventListener("click", () => setSidebarOpen(false));
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeOverlays(); });
 
-  // Chat: Enter sends, Shift+Enter is a new line; tabs with arrow keys.
-  $("chat-form").addEventListener("submit", (e) => { e.preventDefault(); sendChat($("chat-input").value); });
-  $("chat-input").addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendChat($("chat-input").value); }
+  // The composer: Enter sends, Shift+Enter is a new line; it grows with its text.
+  const input = $("chat-input");
+  $("composer").addEventListener("submit", (e) => {
+    e.preventDefault();
+    if (sendTurn(input.value)) { input.value = ""; grow(); }  // kept while another answer runs
   });
-  $("chat-new").addEventListener("click", () => {
-    stopAgent();
-    thread = newThread(); chatLog = [];
-    selectTab("refine"); renderChat();
-    $("chat-input").focus();
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("composer").requestSubmit(); }
   });
-  $("tab-refine").addEventListener("click", () => selectTab("refine"));
-  $("tab-history").addEventListener("click", () => selectTab("history"));
-  document.querySelector(".tabs").addEventListener("keydown", (e) => {
-    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
-    const next = chatTab === "refine" ? "history" : "refine";
-    selectTab(next);
-    $(`tab-${next}`).focus();
-  });
-  $("history-clear").addEventListener("click", () => clearHistory("history-list", "history-clear"));
+  const grow = () => { input.style.height = "auto"; input.style.height = `${Math.min(input.scrollHeight, 160)}px`; };
+  input.addEventListener("input", grow);
   $("suggest-form").addEventListener("submit", suggestStore);
+
+  phone.addEventListener("change", composerPlaceholder);  // a rotated phone, a resized window
 
   // Back/forward: show the screen that address describes.
   window.addEventListener("popstate", () => show());
@@ -1588,9 +1572,9 @@ async function init() {
     meta = null;
   }
   lang = saved || (browserKa ? "ka" : "en");
-  show();
   setLanguage(lang);
-  if (!meta && view !== "home") showMessage(t("serverDown"), true);
+  show();
+  if (!meta && view === "browse") showMessage(t("serverDown"), true);
 }
 
 document.addEventListener("DOMContentLoaded", init);

@@ -271,6 +271,15 @@ _CONTAINERS = [
 ]  # fmt: skip
 
 
+def container_in(text: str) -> tuple[re.Match[str], str] | None:
+    """The first container word in a text ("laptop", "PC", "კომპიუტერი") and the computer
+    category it asks for, or None. The chat's chips use it (agent/chat.py constraints)."""
+    for pattern, target in _CONTAINERS:
+        if match := pattern.search(text):
+            return match, target
+    return None
+
+
 def request_scope(required: list[str], concepts: list[Concept]) -> tuple[list[str], set[str]]:
     """The kind of product a request asks for: (category targets, words to stop requiring).
 

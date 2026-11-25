@@ -33,7 +33,7 @@ below are proposals; keep the current ones if they differ.
 | Screen | Route | Purpose |
 |---|---|---|
 | Home | `/` | Empty state: big search, example queries, how it works |
-| Results | `/?q=…` | Agent pick, ranked matches, refine chat |
+| Results (chat) | `/?q=…` starts a conversation, `/?c=<id>` reopens one | The agent as a conversation (redesign 2, below) |
 | Browse | `/browse?q=…` | Manual search with full filters, no agent |
 
 ### Home
@@ -80,6 +80,44 @@ below are proposals; keep the current ones if they differ.
 - **Compact rows:** 56px photo, name, store with price marker, and the price on the right.
 - **Chat:** a bar fixed to the bottom, with quick chips, a one-line input and send. Earlier
   messages open as a sheet.
+
+### Results as a chat (redesign 2, 2026-11-25)
+
+The second mockup set ("Parts finder redesign (1)") replaces the three-column Results page
+with a conversation. Home and Browse are unchanged.
+
+- **Desktop:** a sidebar (248px, `--bg`) and the conversation (white).
+  - **Sidebar:** logo, "+ New chat", "Browse catalog", the conversations grouped by
+    Today / Yesterday / Earlier (the open one shaded), and at the bottom the model
+    ("qwen3 · local") and the language toggle.
+  - **Top bar:** the conversation's title ("RTX 5060, then laptops") and "Open in Browse".
+- **A turn:**
+  - The user's message is a grey pill on the right.
+  - The agent's turn starts with an ink avatar and its steps folded into one mono line
+    ("✓ Searched catalog · 22 found · 7 prices checked live ›"); a click unfolds them.
+  - Then the answer sentence, with the product name in bold.
+  - Then two product cards: the pick ("Best within budget", ink border) and its alternative
+    ("Best value · 299 ₾ cheaper, ~95% of the speed").
+  - Then "See all 22 matches →".
+- **A follow-up that carries constraints over** ("okay what about laptop"):
+  - A grey box "Searching for [Laptop ×] [RTX 5060 ×] [≤ 2,000 ₾ ×]": the new chip is
+    filled ink, carried ones white.
+  - A line under the box: "RTX 5060 and the budget carried over from your last message.
+    Remove one to drop it."
+- **When the constraints can't all be met:**
+  - "No exact match · widened the search".
+  - The two closest options: "Keeps the RTX 5060 · over budget" and "Fits 2,000 ₾ · weaker
+    GPU".
+  - The question "Which matters more to you: the RTX 5060 or the 2,000 ₾ budget?", with
+    answer chips: "Keep RTX 5060, raise the budget", "Keep 2,000 ₾, any GPU", "RTX 4050 is
+    fine".
+- **Composer:** a rounded field "Ask a follow-up — “cheaper?”, “only MSI”, “for gaming”"
+  with a round accent send button. Under it: "The agent can be wrong. Prices are checked
+  live on store pages when possible."
+- **Phone:**
+  - Top bar: a menu button (the sidebar as a sheet), the title, and a pencil (new chat).
+  - Cards are compact, with the price on the right.
+  - The question's answer chips sit above the composer ("Ask a follow-up…").
 
 ### Browse
 
