@@ -36,13 +36,15 @@ Optional `.env` settings:
 
 This starts the server at http://127.0.0.1:8765 (reachable from this computer only) and opens the browser. Stop it with Ctrl+C.
 
-- **Search:** type a request, or click an example chip. Budgets in the request work in both languages: "under 2000 GEL", "2000 ლარამდე".
-- **Results:** one card per product with a row per store; the cheapest store is highlighted. Each store name links to its product page, and each card says when its prices were checked.
-- **Filters:** category, price range, in stock only, store; sort by relevance or price.
-- **From the web (not verified):** appears when the AI agent searches the web, which it may do only when the catalog has fewer than 3 good matches (with the AI off: when it has none). Prices there come live from store pages.
-- **Chat & history** (button at the top right): keep talking to the agent about your search ("only MSI", "cheaper?", "under 1500"); the results follow. The History tab lists past searches with the agent's answers; click one to run it again.
-- **AI pick:** an agent with three tools (catalog search, web search, live price check), at most 3 calls per question, about 30-55 s on this computer. Each call is listed as it happens. The answer names one product as [n] (a link to its card, which gets an "AI pick" badge) and links its store page; the sentence is written by the app from the catalog and the store page, not by the model.
-- **ქა / EN:** switches the interface language.
+The page has three screens:
+
+- **Home** (`/`): describe what you need, or click an example. Budgets in the request work in both languages: "under 2000 GEL", "2000 ლარამდე".
+- **Results** (`/?q=…`): the agent's pick on a dark card (photo, store, price, the reason, a cheaper or best-value alternative, and every step it took), then the ranked matches, then a refine chat. The agent (qwen3 on this computer, about 20-40 s) searches the catalog, checks the top prices live on the store pages, may search the web when the catalog has fewer than 3 good matches, and picks one; the sentence is written by the app from the catalog and the store page, not by the model.
+  - A green dot means the price was read on the store's page just now; a hollow ring and a grey price mean it is the catalog price from the last scrape (or a web result, not verified).
+  - **Refine** (right column; a bar at the bottom on phones): "Cheaper?", "Under 1300 ₾", "only MSI"… the results follow. **History** lists past searches with the agent's answers; click one to run it again.
+  - **Filters:** category (with counts for this query), price range, store, "Only prices checked live"; sort by best match, price or most stores. **Load more** adds 24 at a time.
+- **Browse** (`/browse`): plain search and filters, instant, with no AI: every category, "In stock only", sort by price (both ways) or newest, grid or list. "Ask the agent" sends the same search to Results.
+- **ქარ / EN:** switches the interface language.
 - **"Know a store we're missing?":** queues a domain for automatic vetting (`higgs discover`).
 
 ## CLI demo

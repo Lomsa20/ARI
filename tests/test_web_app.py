@@ -383,3 +383,82 @@ def test_category_counts_match_the_browse_total(many):
     counts = {x["key"]: x["count"] for x in c.get("/api/meta").json()["categories"]}
     total = c.get("/api/search", params={"category": "pc_components"}).json()["total"]
     assert counts["pc_components"] == total == 60
+
+
+# ===== Redesign (docs/redesign-spec.md): routes, sorts, counts, the pick card =====
+def test_browse_route_and_bundled_fonts(shop):
+    """/browse serves the same page (its script shows the Browse screen); the redesign's
+    fonts are bundled, so the page needs no font CDN."""
+    c = client(shop)
+    assert c.get("/browse").text == c.get("/").text
+    for name in ("inter-latin", "inter-latin-ext", "jetbrains-mono-latin"):
+        assert c.get(f"/static/fonts/{name}.woff2").status_code == 200
+    assert c.get("/api/meta").json()["model"]  # the pick card names the model
+
+
+@pytest.mark.parametrize("q", ["", "RTX"])
+def test_price_high_to_low_and_newest(many, q):
+    """Browse's extra orders, with and without words: dearest first (unknown prices
+    last), and newest = most recently added to the catalog (the last stored GPU)."""
+    c = client(many)
+    params = {"q": q, "category": "pc_components"}
+    dear = c.get("/api/search", params={**params, "sort": "price_desc"}).json()["cards"]
+    prices = [card["min_price"] for card in dear]
+    assert prices == sorted(prices, reverse=True)
+    newest = c.get("/api/search", params={**params, "sort": "newest"}).json()["cards"]
+    assert newest[0]["name"] == "MSI GeForce RTX 5059 Ventus"  # stored last (i = 59)
+
+
+def test_category_counts_follow_the_query(many):
+    """A text search counts its cards per category without the chosen category, so the
+    filter shows what each category would give; browsing without words sends none (the
+    page uses the catalog's counts)."""
+    c = client(many)
+    counts = c.get("/api/search", params={"q": "RTX", "category": "cables_and_adapters"}).json()[
+        "category_counts"
+    ]
+    assert counts == [{"key": "pc_components", "count": 60}]
+    assert (
+        c.get("/api/search", params={"category": "pc_components"}).json()["category_counts"] is None
+    )
+
+
+def test_the_pick_card_gets_facts_and_a_cheaper_alternative(shop):
+    """ai_done's `pick`: the product the agent chose (name, store, price, not checked
+    live: the store pages don't answer) and, as the alternative, the cheapest real match
+    in stock that costs less, or none when the pick is the cheapest."""
+    from higgs_agent.agent.live import clear_cache
+
+    clear_cache()  # live prices are cached for 15 min: another test read 1,529 for one GPU
+    c = client(shop, llm=ScriptedChat(say('{"product": 2, "reason": "best_match"}')))
+    cards = c.get("/api/search", params={"q": "RTX 5060"}).json()["cards"]  # the agent's order
+    stream = dict(events(c.get("/api/stream", params={"q": "RTX 5060"}).text))
+    pick = stream["ai_done"]["pick"]
+    assert pick["name"] == cards[1]["name"] and pick["price"] == cards[1]["min_price"]
+    assert pick["checked"] is False and pick["web"] is False and pick["thumb"] is None
+    cheaper = [card for card in cards if card["min_price"] < pick["price"]]
+    if cheaper:
+        assert pick["alternative"]["kind"] == "cheaper"
+        assert pick["alternative"]["price"] == min(card["min_price"] for card in cheaper)
+    else:
+        assert pick["alternative"] is None
+
+
+def test_a_budget_alternative_is_the_best_value():
+    """For a budget request, the strip shows the budget rule's best value (not merely a
+    cheaper match), and nothing when it is the pick itself."""
+    from higgs_agent.agent.graph import Answer
+    from higgs_agent.agent.tools import Found
+    from higgs_agent.search.budget import BudgetPick, parse_budget
+    from higgs_agent.web.app import alternative
+
+    fast = product("RTX 5070", 1990.0, category="pc_components", subcategory="gpu")
+    value = product("RTX 5060", 1300.0, category="pc_components", subcategory="gpu")
+    found = [Found(fast, 1, "g-1", 0, True), Found(value, 1, "g-2", 0, True)]
+    answer = Answer("…", "budget_best_within", 0, fast, False)
+    budget = BudgetPick(parse_budget("under 2000 GEL"), best=fast, value=value)
+    assert alternative(answer, found, budget) == ("value", value)
+    assert alternative(answer, found, BudgetPick(parse_budget("under 2000"), best=fast)) == (
+        "cheaper",
+        value,
+    )

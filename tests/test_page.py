@@ -23,7 +23,9 @@ from higgs_agent.web.app import create_app
 from higgs_agent.web.timings import PickTimes
 
 webdriver = pytest.importorskip("selenium.webdriver")
+from selenium.webdriver.common.action_chains import ActionChains
 from selenium.webdriver.common.by import By
+from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.firefox.options import Options
 from selenium.webdriver.firefox.service import Service
 from selenium.webdriver.support.ui import WebDriverWait
@@ -33,6 +35,9 @@ FIREFOX = "/snap/firefox/current/usr/lib/firefox/firefox"
 GECKODRIVER = shutil.which("geckodriver") or "/snap/bin/geckodriver"
 if not (Path(FIREFOX).exists() and Path(GECKODRIVER).exists()):
     pytest.skip("Firefox/geckodriver not installed", allow_module_level=True)
+
+
+LLM_CALLS: list[int] = []  # one entry per agent model the app made (Browse must make none)
 
 
 # ===== Server and browser =====
@@ -71,7 +76,9 @@ def site():
     app = create_app(
         connect=lambda: conn,
         web_search=lambda query, conn=None: [],
-        make_llm=lambda: ScriptedChat(say('{"product": 1, "reason": "best_match"}')),
+        make_llm=lambda: (
+            LLM_CALLS.append(1) or ScriptedChat(say('{"product": 1, "reason": "best_match"}'))
+        ),
         vectors=None,
         pick_times=PickTimes(path=None),
         fetch_page=fetch_page,
@@ -105,171 +112,173 @@ def wait_for(browser, condition, timeout: float = 10):
     return WebDriverWait(browser, timeout).until(condition)
 
 
-def card_names(browser) -> list[str]:
-    """The names on the result cards, in order."""
-    # One script call: the cards may be re-rendered between finding and reading them.
+def names(browser) -> list[str]:
+    """The product names in the result rows (or cards), in order."""
+    # One script call: the rows may be re-drawn between finding and reading them.
     return browser.execute_script(
-        "return [...document.querySelectorAll('#cards .card h3')].map((e) => e.innerText)"
+        "return [...document.querySelectorAll('#rows .row-name')].map((e) => e.innerText)"
     )
 
 
-# ===== Part 1.1: a new search starts fresh =====
-def test_a_typed_search_drops_the_browsing_category(site, browser):
-    """The bug: browsing PC components, then searching "HDMI კაბელი" kept
-    category=pc_components, so every cable was hidden. A typed search resets the
-    category (the URL loses it); sort and language stay."""
-    browser.get(f"{site}/?category=pc_components&sort=price")
-    wait_for(browser, lambda b: any("RTX" in n for n in card_names(b)))
-    box = browser.find_element(By.ID, "q")
+def text(browser, element_id: str) -> str:
+    """An element's visible text, read in one script call (no stale references)."""
+    return browser.execute_script(f"return document.getElementById('{element_id}').innerText")
+
+
+def view(browser) -> str:
+    """The screen shown: home, results or browse (body[data-view])."""
+    return browser.execute_script("return document.body.dataset.view")
+
+
+def pick_done(browser) -> bool:
+    """The agent's pick card has its answer (not "Working…")."""
+    return browser.execute_script(
+        "return !!document.querySelector('#pick .pick-name, #pick .pick-text')"
+        " && !document.querySelector('#pick .progress')"
+    )
+
+
+def search_in(browser, box_id: str, query: str) -> None:
+    """Type a query into a search box and submit its form."""
+    box = browser.find_element(By.ID, box_id)
     box.clear()
-    box.send_keys("HDMI კაბელი")
-    browser.find_element(By.CSS_SELECTOR, "#search-form button[type=submit]").click()
-    wait_for(browser, lambda b: card_names(b) and all("HDMI" in n for n in card_names(b)))
-    assert "category=" not in browser.current_url
+    box.send_keys(query)
+    box.submit()
+
+
+# ===== Home (docs/redesign-spec.md) =====
+def test_home_example_chips_ask_the_agent(site, browser):
+    """Home shows the hero and the 8 example chips, no results; a chip opens Results for
+    its query (in the address bar), and the agent's pick card fills in."""
+    browser.set_window_size(1280, 1000)
+    browser.get(f"{site}/")
+    chips = lambda b: b.execute_script(
+        "return [...document.querySelectorAll('#home-chips .chip')].map((e) => e.innerText)"
+    )
+    wait_for(browser, lambda b: len(chips(b)) == 8)
+    assert view(browser) == "home" and not names(browser)
+    index = chips(browser).index("HDMI კაბელი")
+    browser.find_elements(By.CSS_SELECTOR, "#home-chips .chip")[index].click()
+    wait_for(browser, lambda b: view(b) == "results" and "q=HDMI" in b.current_url)
+    wait_for(browser, pick_done)
+    assert all("HDMI" in n for n in names(browser))
+
+
+# ===== Browse: plain search, filters, Load more, no LLM =====
+def test_a_typed_search_drops_the_category(site, browser):
+    """The bug from brief part 1.1: browsing PC components, then searching "HDMI კაბელი"
+    kept the category, so every cable was hidden. A typed search resets the category;
+    the sort stays, and Browse stays Browse."""
+    browser.get(f"{site}/browse?category=pc_components&sort=price")
+    wait_for(browser, lambda b: names(b) and all("RTX" in n for n in names(b)))
+    search_in(browser, "hq", "HDMI კაბელი")
+    wait_for(browser, lambda b: names(b) and all("HDMI" in n for n in names(b)))
+    assert "/browse?" in browser.current_url and "category=" not in browser.current_url
     assert "sort=price" in browser.current_url
     checked = browser.find_element(By.CSS_SELECTOR, 'input[name="category"]:checked')
     assert checked.get_attribute("value") == ""
 
 
 def test_a_category_picked_after_searching_filters_that_search(site, browser):
-    """After a search, choosing a category filters it as usual (not reset)."""
-    browser.get(f"{site}/?q=HDMI")
-    wait_for(browser, lambda b: card_names(b))
-    browser.find_element(By.CSS_SELECTOR, 'input[name="category"][value="pc_components"]').click()
-    wait_for(browser, lambda b: "category=pc_components" in b.current_url)
+    """After a search, choosing a category (listed with this query's count) filters it."""
+    browser.get(f"{site}/browse?q=HDMI")
+    wait_for(browser, lambda b: names(b))
+    browser.find_element(
+        By.CSS_SELECTOR, 'input[name="category"][value="cables_and_adapters"]'
+    ).click()
+    wait_for(browser, lambda b: "category=cables_and_adapters" in b.current_url)
     assert "q=HDMI" in browser.current_url
 
 
-# ===== Part 2: pages =====
-def header(browser) -> str:
-    """The results header ("Showing 1–24 of 60")."""
-    return browser.find_element(By.ID, "result-count").text
+def test_load_more_adds_the_next_page(site, browser):
+    """Load more (it replaced the numbered pages): 24 more each time, nothing repeated,
+    the button gone at the end."""
+    browser.get(f"{site}/browse?category=pc_components&sort=price")
+    wait_for(browser, lambda b: text(b, "showing") == "Showing 24 of 60")
+    first = names(browser)
+    browser.find_element(By.ID, "load-more").click()
+    wait_for(browser, lambda b: text(b, "showing") == "Showing 48 of 60")
+    assert names(browser)[:24] == first
+    browser.find_element(By.ID, "load-more").click()
+    wait_for(browser, lambda b: text(b, "showing") == "Showing 60 of 60")
+    assert len(set(names(browser))) == 60
+    assert not browser.find_element(By.ID, "load-more").is_displayed()
 
 
-def click_page(browser, label: str) -> None:
-    """Click the page link with this aria-label ("Page 2", "Last page", ...)."""
-    browser.find_element(By.CSS_SELECTOR, f'#pager-full a[aria-label="{label}"]').click()
-
-
-def test_page_links_and_back_forward(site, browser):
-    """Numbered pages with the current one marked; first/previous hidden on page 1 and
-    next/last on the last; each page is in the URL, and back/forward return to it."""
-    browser.set_window_size(1280, 1000)
-    browser.get(f"{site}/?category=pc_components&sort=price")
-    wait_for(browser, lambda b: header(b) == "Showing 1–24 of 60")
-    nav = browser.find_element(By.ID, "pager")
-    assert nav.tag_name == "nav" and nav.get_attribute("aria-label") == "Pages"
-    current = browser.find_element(By.CSS_SELECTOR, '#pager-full [aria-current="page"]')
-    assert current.text == "1"
-    labels = [
-        a.get_attribute("aria-label")
-        for a in browser.find_elements(By.CSS_SELECTOR, "#pager-full a")
-    ]
-    assert labels == ["Page 2", "Page 3", "Next page", "Last page"]
-    page1 = card_names(browser)
-
-    click_page(browser, "Page 2")
-    wait_for(browser, lambda b: header(b) == "Showing 25–48 of 60")
-    assert "page=2" in browser.current_url and not set(card_names(browser)) & set(page1)
-    click_page(browser, "Last page")
-    wait_for(browser, lambda b: header(b) == "Showing 49–60 of 60")
-    assert not browser.find_elements(By.CSS_SELECTOR, '#pager-full a[aria-label="Next page"]')
-
-    browser.back()
-    wait_for(browser, lambda b: header(b) == "Showing 25–48 of 60")
-    browser.back()
-    wait_for(browser, lambda b: header(b) == "Showing 1–24 of 60")
-    assert card_names(browser) == page1
-    browser.forward()
-    wait_for(browser, lambda b: header(b) == "Showing 25–48 of 60")
-
-
-def test_past_the_end_and_resets_to_page_1(site, browser):
-    """?page=99 shows the last page (and says so in the URL); changing the sort goes
-    back to page 1."""
-    browser.get(f"{site}/?category=pc_components&page=99")
-    wait_for(browser, lambda b: "page=3" in b.current_url)
+def test_browse_never_calls_the_model(site, browser):
+    """Browse is plain search: searching, sorting (price high to low) and the grid/list
+    toggle make no model; no pick card."""
     from selenium.webdriver.support.ui import Select
 
-    Select(browser.find_element(By.ID, "sort")).select_by_value("price")
-    wait_for(
-        browser, lambda b: "page=" not in b.current_url and header(b).startswith("Showing 1–24")
+    before = len(LLM_CALLS)
+    browser.get(f"{site}/browse?q=RTX")
+    wait_for(browser, lambda b: len(names(b)) == 24)
+    Select(browser.find_element(By.ID, "sort")).select_by_value("price_desc")
+    wait_for(browser, lambda b: names(b)[:1] == ["MSI GeForce RTX 5059 Ventus"])
+    browser.find_element(By.CSS_SELECTOR, '.view-toggle [data-layout="list"]').click()
+    assert not browser.execute_script(
+        "return document.getElementById('rows').classList.contains('grid')"
     )
+    browser.find_element(By.CSS_SELECTOR, '.view-toggle [data-layout="grid"]').click()
+    time.sleep(0.5)  # a stream, if one were opened, would have made a model by now
+    assert len(LLM_CALLS) == before
+    assert not browser.find_element(By.ID, "pick").is_displayed()
 
 
-def test_ai_pick_only_on_page_1(site, browser):
-    """The AI runs for page 1 of a search; page 2 shows no AI panel."""
-    browser.get(f"{site}/?q=RTX")
-    wait_for(browser, lambda b: b.find_element(By.ID, "ai-panel").is_displayed())
-    browser.get(f"{site}/?q=RTX&page=2")
-    wait_for(browser, lambda b: header(b).startswith("Showing 25–48"))
-    time.sleep(0.5)  # a stream, if one were opened, would show the panel by now
-    assert not browser.find_element(By.ID, "ai-panel").is_displayed()
-
-
-def test_phone_pages_are_compact_with_big_targets(site, browser):
-    """On a narrow screen: "‹ 2 / 3 ›" instead of the numbered row, 44px tap targets."""
-    browser.set_window_size(600, 1000)  # headless Firefox's narrowest; the CSS breaks at 720
-    browser.get(f"{site}/?category=pc_components&page=2")
-    wait_for(browser, lambda b: b.find_element(By.ID, "pager-compact").is_displayed())
-    assert not browser.find_element(By.ID, "pager-full").is_displayed()
-    assert browser.find_element(By.CSS_SELECTOR, "#pager-compact .page-where").text == "2 / 3"
-    for link in browser.find_elements(By.CSS_SELECTOR, "#pager-compact a"):
-        assert link.size["height"] >= 44 and link.size["width"] >= 44
-    browser.set_window_size(1280, 1000)
-
-
-# ===== Part 6: the agent's steps and live prices =====
-def test_steps_line_and_live_prices(site, browser):
-    """Under the search box, one line fills in as the steps end; the offers code checked
-    live say so, a changed price shows the old one crossed out, a failed check says so."""
+# ===== Results: the pick card, live prices, the chat =====
+def test_pick_card_steps_and_price_markers(site, browser):
+    """The pick card fills in its steps; offers code checked live get the filled green dot
+    (a changed price shows the old one), the others a hollow ring and a muted price."""
     browser.set_window_size(1280, 1000)
     browser.get(f"{site}/?q=RTX&sort=price")
-    line = browser.find_element(By.ID, "agent-steps")
-    wait_for(browser, lambda b: line.text.endswith("Picked"))
-    assert line.text.startswith("Searched catalog: 60 found → Checked 5 prices live: 1 changed → ")
-    changed = browser.find_element(By.CSS_SELECTOR, ".price.changed")
-    assert "was 1,500 ₾" in changed.text and "1,450 ₾" in changed.text
-    tags = [t.text for t in browser.find_elements(By.CSS_SELECTOR, ".tag.live")]
-    assert tags.count("checked live just now") == 1 and tags.count("couldn't check live") == 4
-
-
-# ===== The landing page, chat and history =====
-def test_the_landing_page_shows_the_whole_catalog(site, browser):
-    """No search yet: the catalog to browse (most stores first), not an empty page."""
-    browser.set_window_size(1280, 1000)
-    browser.get(f"{site}/")
-    wait_for(browser, lambda b: header(b).startswith("Showing 1–24 of "))
-    assert len(card_names(browser)) == 24
+    wait_for(browser, pick_done)
+    steps = text(browser, "pick-more")
+    assert "Catalog · 60 found" in steps and "5 prices checked live · 1 changed" in steps
+    assert steps.rstrip().endswith("Picked")
+    assert browser.find_element(By.CSS_SELECTOR, "#pick .btn-light").text.startswith(
+        "Open at pcshop.ge"
+    )
+    markers = browser.execute_script("""
+        return [...document.querySelectorAll('#rows .row-meta .marker')].map((m) => {
+          const dot = getComputedStyle(m, '::before');
+          return [m.className, m.innerText, dot.backgroundColor, dot.borderTopStyle];
+        })""")
+    live = [m for m in markers if m[0] == "marker live"]
+    failed = [m for m in markers if m[1].startswith("Couldn")]
+    assert len(live) == 1 and live[0][2] == "rgb(21, 128, 61)"  # filled --live dot
+    assert len(failed) == 4 and all(m[3] == "solid" and m[2] == "rgba(0, 0, 0, 0)" for m in failed)
+    first = browser.execute_script("return document.querySelector('#rows .row-price').innerText")
+    assert "1,450.00 ₾" in first and "was 1,500.00 ₾" in first
+    muted = browser.execute_script(
+        "return getComputedStyle(document.querySelectorAll('#rows .row-price')[1]).color"
+    )
+    assert muted == "rgb(95, 102, 115)"  # --text-3: a not-verified price is muted
 
 
 def test_chat_refines_the_search_and_history_repeats_it(site, browser):
-    """A search starts a conversation: the panel shows it and the agent's answer. A chat
-    message refines it ("request": the search box and results follow), and both are in
-    the history, where a click repeats them."""
+    """A search starts a conversation: the chat shows it and the agent's answer, with
+    quick refinements. A message refines it (the search box and rows follow), and both
+    are in the History tab, where a click repeats them."""
     browser.set_window_size(1280, 1000)
     browser.get(f"{site}/")
-    box = browser.find_element(By.ID, "q")
-    box.clear()
-    box.send_keys("RTX")
-    browser.find_element(By.CSS_SELECTOR, "#search-form button[type=submit]").click()
-    browser.find_element(By.ID, "side-open").click()
-    # Read the texts in one script: the chat re-renders while the answer streams in, so
-    # element references would go stale between finding and reading them.
+    search_in(browser, "home-q", "RTX")
     bubbles = lambda b: b.execute_script(
         "return [...document.querySelectorAll('#chat-log .bubble')].map((e) => e.innerText)"
     )
-    # The answer arrives: steps, the sentence (no "[1]"), and the store link.
     wait_for(browser, lambda b: len(bubbles(b)) == 2 and "Open at pcshop.ge" in bubbles(b)[1])
-    assert "→ Picked" in bubbles(browser)[1] and "[1]" not in bubbles(browser)[1]
+    assert "Picked" in bubbles(browser)[1] and "[1]" not in bubbles(browser)[1]
     assert bubbles(browser)[0] == "RTX"
+    quick = browser.execute_script(
+        "return [...document.querySelectorAll('#quick-chips .chip')].map((e) => e.innerText)"
+    )
+    assert quick[0] == "Cheaper?" and quick[1].startswith("Under ")
 
     chat = browser.find_element(By.ID, "chat-input")
     chat.send_keys("under 1520")
     browser.find_element(By.CSS_SELECTOR, "#chat-form button[type=submit]").click()
     wait_for(browser, lambda b: len(bubbles(b)) == 4 and "Working" not in bubbles(b)[3])
-    assert browser.find_element(By.ID, "q").get_attribute("value") == "RTX under 1520"
-    wait_for(browser, lambda b: header(b) == "Showing 1–21 of 21")  # GPUs at 1,500-1,520
+    assert browser.find_element(By.ID, "hq").get_attribute("value") == "RTX under 1520"
+    wait_for(browser, lambda b: text(b, "showing") == "Showing 1–21 of 21")  # GPUs at 1,500-1,520
 
     browser.find_element(By.ID, "tab-history").click()
     queries = lambda b: b.execute_script(
@@ -280,8 +289,108 @@ def test_chat_refines_the_search_and_history_repeats_it(site, browser):
     wait_for(
         browser,
         lambda b: (
-            b.find_element(By.ID, "q").get_attribute("value") == "RTX" and "q=RTX" in b.current_url
+            b.find_element(By.ID, "hq").get_attribute("value") == "RTX" and "q=RTX" in b.current_url
         ),
     )
-    browser.find_element(By.ID, "side-close").click()
-    assert not browser.find_element(By.ID, "side").is_displayed()
+
+
+def test_history_drawer_outside_results(site, browser):
+    """On Browse, History opens a drawer (focus on its close button); Escape closes it and
+    returns the focus to the History button."""
+    browser.set_window_size(1280, 1000)
+    browser.get(f"{site}/browse")
+    wait_for(browser, lambda b: names(b))
+    browser.find_element(By.ID, "nav-history").click()
+    wait_for(browser, lambda b: b.find_element(By.ID, "history-drawer").is_displayed())
+    assert browser.switch_to.active_element.get_attribute("id") == "drawer-close"
+    browser.switch_to.active_element.send_keys(Keys.ESCAPE)
+    assert not browser.find_element(By.ID, "history-drawer").is_displayed()
+    assert browser.switch_to.active_element.get_attribute("id") == "nav-history"
+
+
+# ===== The spec's "Done when" =====
+def test_phone_layout_filter_sheet_and_refine_bar(site, browser):
+    """Below 640px: no sideways scroll, 44px targets in the header, the filters open as a
+    sheet (Escape closes it), and the refine chat is a bar fixed to the bottom. (500px is
+    the narrowest window headless Firefox makes; the true 390px check is done by hand.)"""
+    browser.set_window_size(500, 900)
+    try:
+        browser.get(f"{site}/browse?q=HDMI")
+        wait_for(browser, lambda b: names(b))
+        assert browser.execute_script(
+            "const d = document.documentElement; return d.scrollWidth <= d.clientWidth"
+        )
+        for target in browser.find_elements(By.CSS_SELECTOR, ".site-header button, .site-header a"):
+            if target.is_displayed():
+                assert target.size["height"] >= 44 and target.size["width"] >= 44, (
+                    target.get_attribute("id")
+                )
+        assert not browser.find_element(By.ID, "filters-col").is_displayed()
+        browser.find_element(By.ID, "filters-open").click()
+        assert browser.find_element(By.ID, "filters-col").is_displayed()
+        assert browser.switch_to.active_element.get_attribute("id") == "filters-close"
+        browser.switch_to.active_element.send_keys(Keys.ESCAPE)
+        assert not browser.find_element(By.ID, "filters-col").is_displayed()
+
+        browser.get(f"{site}/?q=HDMI")
+        wait_for(browser, pick_done)
+        assert (
+            browser.execute_script(
+                "return getComputedStyle(document.getElementById('chat')).position"
+            )
+            == "fixed"
+        )
+    finally:
+        browser.set_window_size(1280, 1000)
+
+
+def test_tab_reaches_controls_with_a_visible_focus_ring(site, browser):
+    """Keyboard focus is always visible: each of the first controls Tab reaches on Home
+    shows an outline (the search field's ring is on its box)."""
+    browser.set_window_size(1280, 1000)
+    browser.get(f"{site}/")
+    wait_for(browser, lambda b: b.find_elements(By.CSS_SELECTOR, "#home-chips .chip"))
+    body = browser.find_element(By.TAG_NAME, "body")
+    body.click()
+    for _ in range(10):
+        ActionChains(browser).send_keys(Keys.TAB).perform()
+        ring = browser.execute_script("""
+            const el = document.activeElement;
+            const box = el.closest('.search-box, .chat-form') || el;
+            const s = getComputedStyle(box);
+            return [el.id || el.className || el.tagName, s.outlineStyle, parseFloat(s.outlineWidth)];
+        """)
+        assert ring[1] != "none" and ring[2] >= 2, ring
+
+
+def test_accent_token_restyles_every_accent_use(site, browser):
+    """Changing --accent alone recolours the accent button, links and the chosen filter
+    row's tint (its hover and soft tints are mixed from it)."""
+    browser.set_window_size(1280, 1000)
+    browser.get(f"{site}/browse?q=HDMI")
+    wait_for(browser, lambda b: names(b))
+    colours = browser.execute_script("""
+        document.documentElement.style.setProperty('--accent', 'rgb(15, 118, 110)');
+        const s = (sel, prop) => getComputedStyle(document.querySelector(sel))[prop];
+        return [s('#header-search .btn-accent', 'backgroundColor'), s('#reset-filters', 'color'),
+                s('.option.selected', 'backgroundColor')];
+    """)
+    browser.execute_script("document.documentElement.style.removeProperty('--accent')")
+    assert colours[0] == colours[1] == "rgb(15, 118, 110)"
+    assert colours[2] != "rgb(238, 242, 252)"  # the blue tint is gone: mixed from the new accent
+
+
+def test_georgian_renders_in_noto_sans_georgian(site, browser):
+    """Georgian text (here a Georgian query and product names) uses the bundled Noto Sans
+    Georgian, and Georgian strings in the English page carry lang="ka"."""
+    browser.set_window_size(1280, 1000)
+    browser.get(f"{site}/browse?q=HDMI%20კაბელი")
+    wait_for(browser, lambda b: names(b))
+    # The families the page has loaded, once every font in use has finished loading.
+    loaded = browser.execute_async_script("""
+        const done = arguments[arguments.length - 1];
+        document.fonts.ready.then(() => done([...document.fonts]
+          .filter((f) => f.status === 'loaded').map((f) => f.family.replace(/"/g, ''))));
+    """)
+    assert "Noto Sans Georgian" in loaded
+    assert browser.execute_script("return document.querySelector('#rows .row-name').lang") == "ka"

@@ -32,7 +32,8 @@ steps before the loop):
   {"type": "model"}                                after each model call
   {"type": "tool_start"} {"type": "tool_done"}     around each tool call
   {"type": "fallback"}                             the loop stopped (time, bad tool call)
-  {"type": "answer"}                               once, at the end
+  {"type": "answer"}                               once, at the end (with the budget
+                                                   rule's pick, or None)
 The web page turns them into server-sent events (web/app.py); `higgs ask` prints them.
 
 Pipeline position: scrape -> catalog -> search -> [agent].
@@ -358,14 +359,15 @@ def answer(state: AgentState, config: RunnableConfig) -> dict[str, Any]:
     # the model's pick; the model's tool use (web, refined search) still shaped the list.
     if state["budget"] is not None:
         result = budget_answer(state["budget"], request, facts["found"])
-        report({"type": "answer", "answer": result, "found": facts["found"]})
+        report({"type": "answer", "answer": result, "found": facts["found"],
+                "budget": state["budget"]})  # fmt: skip
         return {"answer": result}
 
     # Step 1: the pick.
     index, claimed = _choice(state)
     if index is None:
         result = Answer(words["none_fits"], "none_fits", None, None, False)
-        report({"type": "answer", "answer": result, "found": facts["found"]})
+        report({"type": "answer", "answer": result, "found": facts["found"], "budget": None})
         return {"answer": result}
 
     # Step 2: "cheapest" is a fact code knows; only among real matches of one search, so
@@ -403,7 +405,7 @@ def answer(state: AgentState, config: RunnableConfig) -> dict[str, Any]:
         extra = words["out_now"] if check.in_stock is False else words["checked"]
     text = format_pick(request, reason, index + 1, _live(facts, index), item.stores, extra)
     result = Answer(text, reason, index, _live(facts, index), read)
-    report({"type": "answer", "answer": result, "found": facts["found"]})
+    report({"type": "answer", "answer": result, "found": facts["found"], "budget": None})
     log.info("[answer] product=%d reason=%s checked=%s", index + 1, reason, read)
     return {"answer": result, "calls": facts["calls"]}
 
@@ -705,7 +707,7 @@ async def run_agent(
             text = picked.text if picked else TEMPLATES[language_of(request)]["none_fits"]
             answer_ = Answer(text, picked.reason if picked else "none_fits", None, None, False)
     await remember_turn(graph, config, intro.id, user_text or request, request, answer_)
-    yield {"type": "answer", "answer": answer_, "found": found}
+    yield {"type": "answer", "answer": answer_, "found": found, "budget": pick_now}
 
 
 async def remember_turn(

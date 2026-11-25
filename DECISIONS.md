@@ -41,3 +41,15 @@ One line per decision made without asking, newest last (brief: next-round-brief.
 - 2026-11-24 · the side panel slides over the results (right side, full screen on phones) rather than squeezing a third column into the layout; one panel with Chat and History tabs.
 - 2026-11-24 · history: typed searches, example chips, history repeats and chat turns are saved (not filter, sort or page changes); the last 500 are kept; the same search twice in a row updates its time instead of adding a row.
 - 2026-11-24 · the landing page (no query, no filters) browses the whole catalog, most stores first, instead of staying empty (the user's request).
+- 2026-11-25 · redesign: the routes are the spec's: Home `/`, Results `/?q=`, Browse `/browse` (a new FastAPI route serving the same index.html); an old `/?category=x` link without a query opens Browse.
+- 2026-11-25 · redesign: Load more replaces the numbered pages (the spec's design); the address bar no longer keeps `page` (a reload shows the first 24); the API still pages with `?page=N`.
+- 2026-11-25 · redesign: one light theme (the spec's "one light neutral theme"); the dark mode is gone.
+- 2026-11-25 · redesign: the whole catalog moved from the landing page to Browse; Home is the spec's empty state (the user's earlier "fill this page" request now lives at /browse).
+- 2026-11-25 · redesign: fonts are bundled (Inter and JetBrains Mono from @fontsource-variable 5.2.5, OFL, downloaded once) instead of loaded from Google Fonts, so the page keeps working offline and makes no third-party requests; the unused Noto Sans Latin files were removed. JetBrains Mono has no ₾: the mono stack falls back to Inter for it.
+- 2026-11-25 · redesign: the pick card's one-line reason is worded by the page from the reason code (both languages) instead of parsing the agent's sentence; the sentence itself is behind "Why this one?". The alternative strip is the budget rule's best value, else the cheapest good match in stock below the pick; the compare button scrolls to its row (shown only when that row is loaded).
+- 2026-11-25 · redesign: "Newest" = most recently added to the catalog (the product group's highest rowid; upserts keep rowids), not scraped_at, which every nightly scrape resets.
+- 2026-11-25 · redesign: quick refinements are only ones agent/chat.py can merge ("Cheaper?", "Under N ₾", "Only <brand>"); the mockup's "Only originals" / "What's in the kit?" would need a model to interpret.
+- 2026-11-25 · redesign: rows keep the multi-store comparison behind "+N more stores" (the mockup shows one store per row); "Only prices checked live" filters the loaded rows in the page (no request).
+- 2026-11-25 · redesign: a filter change on Results asks the agent again (its answer must respect the filters); a sort change only reorders the rows.
+- 2026-11-25 · redesign: on phones the nav (Browse, History, language) stays reachable as icons on a second header line; the mockup's phone header leaves it out.
+- 2026-11-25 · redesign: Georgian labels aren't uppercased (text-transform turns Mkhedruli into Mtavruli capitals); product photos have an empty alt (the name is the link beside them).

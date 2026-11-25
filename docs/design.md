@@ -1,5 +1,8 @@
 # Design plan: parts finder web page (part C)
 
+> **Superseded on 2026-11-25** by the user's redesign, `docs/redesign-spec.md`. This plan
+> records the earlier page (dark/light theme, numbered pages, side panel).
+
 Status: **approved 2026-11-22 with five changes, built.** The changes, all applied below:
 1. The title appears only in the selected language ("Parts finder" or "ნაწილების მძებნელი").
 2. No middle-dot strings and no arrows:

@@ -1,9 +1,13 @@
 """The parts finder web page: a FastAPI server for one static page (part C).
 
 Endpoints:
-  GET  /                    the page (static/index.html); CSS, JS and fonts under /static
-  GET  /api/meta            categories and stores with product counts, example queries
-  GET  /api/search          catalog results at once, grouped across stores
+  GET  /                    the page (static/index.html): Home, or the agent's Results
+                            with ?q=; CSS, JS and fonts under /static
+  GET  /browse              the same page as the Browse screen (plain search, no agent)
+  GET  /api/meta            categories and stores with product counts, example queries,
+                            the AI model's name
+  GET  /api/search          catalog results at once, grouped across stores, with the
+                            query's category counts
   GET  /api/stream          server-sent events from the AI agent (agent/graph.py): each
                             tool call as it starts and ends (tool_start, tool_done), its web
                             results (web_start, web), its answer (ai_done) or ai_error,
@@ -44,7 +48,7 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from higgs_agent.agent.chat import merge_request, thread_memory
-from higgs_agent.agent.graph import AGENT_MAX_TOKENS, run_agent
+from higgs_agent.agent.graph import AGENT_MAX_TOKENS, Answer, run_agent
 from higgs_agent.agent.live import Live, check_live
 from higgs_agent.agent.tools import CHECK_TIMEOUT_S, Found, Toolbox
 from higgs_agent.ai_pick import ai_unavailable, make_local_llm
@@ -62,6 +66,7 @@ from higgs_agent.config import (
     load_stores,
 )
 from higgs_agent.scrapers.http import Page, PoliteClient
+from higgs_agent.search.budget import BudgetPick
 from higgs_agent.search.hybrid import HybridResult, VectorSearch, hybrid_search
 from higgs_agent.search.keyword import Filters, filter_sql, parse_request
 from higgs_agent.search.web import WebSearchUnavailable, search_web
@@ -89,6 +94,10 @@ EXAMPLES = [
     "ESP32",
 ]
 
+# The result orders the page offers: relevance (the search's ranking), price low to high,
+# price high to low, most stores first, newest (most recently added to the catalog) first.
+Sort = Literal["relevance", "price", "price_desc", "stores", "newest"]
+
 # A manufacturer code worth showing: 5+ characters with at least one letter and one digit.
 _MODEL_CODE = re.compile(r"^(?=.*[A-Za-z])(?=.*\d)[\w./-]{5,}$")
 
@@ -105,8 +114,10 @@ def browse_page(
 
     Paged in SQL, one card per product group (catalog/grouping.py MATCH_KEY_SQL): a group
     is listed when any of its listings meets the filters, and its card then shows every
-    store. Orders: "price" (cheapest in-stock listing first) or "stores" (sold by the
-    most stores first, then in stock, then cheapest). Every order ends with the group key,
+    store. Orders: "price" (cheapest in-stock listing first), "price_desc" (dearest
+    first), "newest" (the group's most recently added listing first: a product's rowid
+    never changes, because db.upsert updates in place) or "stores" (sold by the most
+    stores first, then in stock, then cheapest). Every order ends with the group key,
     so no card repeats or disappears between pages. A page past the end gives the last.
     Returns (cards, total cards, the page actually shown). Read-only.
     """
@@ -121,17 +132,17 @@ def browse_page(
         matching AS (
             SELECT keyed.k, MIN(p.id) AS first_id,
                    MIN(CASE WHEN p.in_stock IS NOT 0 THEN p.price_gel END) AS best,
-                   MAX(p.in_stock IS NOT 0) AS available
+                   MAX(p.in_stock IS NOT 0) AS available, MAX(p.rowid) AS added
             FROM products p JOIN keyed ON keyed.id = p.id
             WHERE {where} GROUP BY keyed.k)"""
     total = conn.execute(f"{ctes} SELECT COUNT(*) FROM matching", args).fetchone()[0]
     pages = max(1, -(-total // size))  # ceiling division
     page = min(max(page, 1), pages)
-    order = (
-        "best IS NULL, best, matching.k"
-        if sort == "price"
-        else "counts.n DESC, available DESC, best IS NULL, best, matching.k"
-    )
+    order = {
+        "price": "best IS NULL, best, matching.k",
+        "price_desc": "best IS NULL, best DESC, matching.k",  # unknown prices still last
+        "newest": "added DESC, matching.k",
+    }.get(sort, "counts.n DESC, available DESC, best IS NULL, best, matching.k")
     rows = conn.execute(
         f"""{ctes} SELECT p.* FROM matching JOIN counts ON counts.k = matching.k
             JOIN products p ON p.id = matching.first_id
@@ -143,13 +154,20 @@ def browse_page(
     return cards, total, page
 
 
-def sort_cards(cards: list[Card], sort: str) -> list[Card]:
+def sort_cards(cards: list[Card], sort: str, added: dict[str, int] | None = None) -> list[Card]:
     """Cards in the chosen order; "relevance" keeps the ranking. The card id is the last
-    tie-breaker, so equal prices always come in the same order."""
+    tie-breaker, so equal prices always come in the same order. added: card id -> when it
+    entered the catalog (its newest listing's rowid; see added_order), for "newest"."""
     if sort == "price":
         return sorted(
             cards, key=lambda c: (c.best.price_gel is None, c.best.price_gel or 0.0, c.id)
         )
+    if sort == "price_desc":  # dearest first; unknown prices still last
+        return sorted(
+            cards, key=lambda c: (c.best.price_gel is None, -(c.best.price_gel or 0.0), c.id)
+        )
+    if sort == "newest" and added is not None:
+        return sorted(cards, key=lambda c: (-added.get(c.id, 0), c.id))
     if sort == "stores":
         # Most distinct stores first, then in stock, then cheapest.
         return sorted(
@@ -163,6 +181,19 @@ def sort_cards(cards: list[Card], sort: str) -> list[Card]:
             ),
         )
     return cards
+
+
+def added_order(conn: sqlite3.Connection, cards: list[Card]) -> dict[str, int]:
+    """Card id -> the rowid of its newest listing: a product's rowid is fixed when it is
+    first stored (db.upsert updates rows in place), so a larger one was added later.
+    Read-only."""
+    ids = [o.id for c in cards for o in c.offers]
+    rowids: dict[str, int] = {}
+    for start in range(0, len(ids), 500):  # SQLite caps the number of ? parameters
+        chunk = ids[start : start + 500]
+        marks = ",".join("?" * len(chunk))
+        rowids.update(conn.execute(f"SELECT id, rowid FROM products WHERE id IN ({marks})", chunk))
+    return {c.id: max((rowids.get(o.id, 0) for o in c.offers), default=0) for c in cards}
 
 
 @dataclass
@@ -290,14 +321,30 @@ def create_app(
             return hit[1], hit[2], hit[3]
         conn = connect()
         result = hybrid_search(conn, q, filters=filters, limit=SEARCH_TOP, vectors=vectors)
-        cards = sort_cards(
-            group_products(conn, [(h.product, h.signals) for h in result.hits]), sort
-        )
+        cards = group_products(conn, [(h.product, h.signals) for h in result.hits])
+        added = added_order(conn, cards) if sort == "newest" else None
+        cards = sort_cards(cards, sort, added)
         capped = len(result.hits) >= SEARCH_TOP
         if len(cache) >= CACHE_SIZE:  # drop the oldest entry
             cache.pop(min(cache, key=lambda k: cache[k][0]))
         cache[key] = (time.monotonic(), result, cards, capped)
         return result, cards, capped
+
+    def category_counts(q: str, filters: Filters) -> list[dict[str, Any]] | None:
+        """Cards per category for a text search, without the page's category filter (so
+        the other categories show what choosing them would give); None when browsing
+        without words (the page then shows the catalog's counts from /api/meta). The
+        ranking is cached, so with no category chosen this costs nothing extra.
+        Blocking: runs in a worker thread."""
+        parsed = parse_request(q)
+        if not parsed.keywords and not parsed.part_numbers:
+            return None
+        _result, cards, _capped = ranked(q, replace(filters, categories=[]), "relevance")
+        counts: dict[str, int] = {}
+        for card in cards:
+            counts[card.product.category] = counts.get(card.product.category, 0) + 1
+        # In the taxonomy's order, like /api/meta, so the list doesn't jump between searches.
+        return [{"key": c, "count": counts[c]} for c in TAXONOMY if counts.get(c)]
 
     def search_page(q: str, filters: Filters, sort: str, page: int = 1) -> ResultPage:
         """One page of results: a ranked text search, or browsing when the request has no
@@ -308,7 +355,8 @@ def create_app(
             browse_filters = replace(filters)
             if parsed.max_price is not None and browse_filters.max_price is None:
                 browse_filters.max_price = parsed.max_price
-            order = "price" if sort == "price" else "stores"  # nothing to be relevant to
+            # Without words there is nothing to be relevant to: most stores first.
+            order = sort if sort in ("price", "price_desc", "newest") else "stores"
             cards, total, page = browse_page(connect(), browse_filters, order, page, RESULT_LIMIT)
             note = f"Catalog: {total} product(s) in the chosen filters"
             result = HybridResult("match" if total else "none", [], note, parsed)
@@ -321,8 +369,10 @@ def create_app(
 
     # ----- The page -----
     @app.get("/", include_in_schema=False)
+    @app.get("/browse", include_in_schema=False)
     def index() -> FileResponse:
-        """The single page; everything else is loaded by its JavaScript."""
+        """The single page, for both routes: its JavaScript reads the path and shows Home,
+        Results (?q=) or Browse (docs/redesign-spec.md, "Screens")."""
         return FileResponse(STATIC_DIR / "index.html")
 
     # ----- Filter options -----
@@ -358,12 +408,14 @@ def create_app(
                 (OUT_OF_SCOPE_CATEGORY,),
             )
         ]
-        # ai_seconds: the "usually about N s" hint while the AI works (web/timings.py).
+        # ai_seconds: the "usually about N s" hint while the AI works (web/timings.py);
+        # model: shown on the pick card ("qwen3:8b · running locally").
         return {
             "categories": categories,
             "stores": stores,
             "examples": EXAMPLES,
             "ai_seconds": round(times.median()),
+            "model": LOCAL_LLM_MODEL,
         }
 
     # ----- Catalog results -----
@@ -375,7 +427,7 @@ def create_app(
         min_price: float | None = None,
         max_price: float | None = None,
         in_stock: bool = True,
-        sort: Literal["relevance", "price", "stores"] = "relevance",
+        sort: Sort = "relevance",
         page: int = 1,
         record: bool = False,
     ) -> dict[str, Any]:
@@ -384,6 +436,7 @@ def create_app(
         (SQLite, one embedding call), so it runs in a worker thread."""
         filters = filters_from(category, store, min_price, max_price, in_stock)
         found = await run_in_threadpool(search_page, q, filters, sort, page)
+        counts = await run_in_threadpool(category_counts, q, filters)
         result = found.result
         # A new search typed (or a chip, or a history entry): saved in the search history
         # (web/history.py), with the filters, so it can be repeated from there.
@@ -410,6 +463,7 @@ def create_app(
             "total": found.total,
             "top": found.top,  # total counts only the top-ranked matches
             "history_id": history_id,  # its search-history row (the answer is added later)
+            "category_counts": counts,  # cards per category for this query (None: browsing)
         }
 
     # ----- Web results and the AI pick, streamed -----
@@ -422,7 +476,7 @@ def create_app(
         min_price: float | None = None,
         max_price: float | None = None,
         in_stock: bool = True,
-        sort: Literal["relevance", "price", "stores"] = "relevance",
+        sort: Sort = "relevance",
         ai: bool = True,
         thread: str | None = None,
         history_id: int | None = None,
@@ -452,6 +506,11 @@ def create_app(
             # Unknown Georgian stores the agent's web search finds: discovery candidates.
             new_store=lambda domain: db.add_candidate(connect(), domain, "agent web search"),
         )
+
+    def thumb_of(product: Product) -> dict[str, str] | None:
+        """A product's local thumbnails (160 and 320 px), or None (the category icon)."""
+        image = best_images(connect(), [[product.image_url or ""]])[0]
+        return {"small": thumb_url(image, 160), "large": thumb_url(image, 320)} if image else None
 
     def live_check(products: list[Product]) -> list[Live]:
         """Code's live check of the top results (agent/live.py); with the test fetch
@@ -491,7 +550,7 @@ def create_app(
                 if await request.is_disconnected():
                     return  # a new search replaced this one: closing the stream stops the agent
                 web_searched = web_searched or step.get("name") == "search_web"
-                for name, data in agent_events(step):
+                for name, data in agent_events(step, thumb=thumb_of):
                     if name == "ai_done":  # a full answer: its time counts for the hint
                         times.add(time.monotonic() - started)
                         data["ai_seconds"] = round(times.median())
@@ -540,7 +599,7 @@ def create_app(
         min_price: float | None = None,
         max_price: float | None = None,
         in_stock: bool = True,
-        sort: Literal["relevance", "price", "stores"] = "relevance",
+        sort: Sort = "relevance",
     ) -> StreamingResponse:
         """One chat turn as server-sent events. The message refines the thread's last
         request (agent/chat.py: details added, a new budget, "cheaper", or a new topic);
@@ -621,13 +680,83 @@ def page_params(
     return urlencode(pairs)
 
 
-def agent_events(step: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+def alternative(
+    answer: Answer, found: list[Found], budget: BudgetPick | None
+) -> tuple[str, Product] | None:
+    """The pick card's second option: ("value", the budget rule's best value) for a budget
+    request, else ("cheaper", the cheapest real match in stock that costs less than the
+    pick). None when there is nothing worth showing (the page hides the strip)."""
+    pick = answer.product
+    if pick is None:
+        return None
+    if budget is not None and budget.value is not None and budget.value.url != pick.url:
+        return "value", budget.value
+    if pick.price_gel is None:
+        return None
+    cheaper = [
+        f.product for f in found
+        if f.good and f.product.url != pick.url and f.product.in_stock is not False
+        and f.product.price_gel is not None and f.product.price_gel < pick.price_gel
+    ]  # fmt: skip
+    return ("cheaper", min(cheaper, key=lambda p: p.price_gel or 0.0)) if cheaper else None
+
+
+def pick_json(
+    answer: Answer,
+    found: list[Found],
+    budget: BudgetPick | None,
+    thumb: Callable[[Product], dict[str, str] | None],
+) -> dict[str, Any] | None:
+    """The agent's pick as the pick card shows it (docs/redesign-spec.md, "Agent pick
+    card"), or None when nothing fits. Facts only: the page words the reason from
+    `reason` (a code) in its own language; `text` (ai_done) is the agent's full sentence.
+
+    checked: its store page was read during this question (the "live" badge); over: how
+    far over the budget it is when nothing fit; decided_by/detail: what the budget rule
+    compared ("performance", "refresh rate" with "144 Hz vs 75 Hz")."""
+    product = answer.product
+    if product is None:
+        return None
+    stores = found[answer.index].stores if answer.index is not None else 1
+    over = None
+    if budget is not None and budget.best is None and budget.over is not None:
+        limit = budget.budget.limit_gel
+        if limit is not None and product.price_gel is not None:
+            over = round(product.price_gel - limit, 2)
+    alt = alternative(answer, found, budget)
+    return {
+        "name": display_name(product.name),
+        "brand": product.brand,
+        "store": product.store,
+        "url": product.url,
+        "price": product.price_gel,
+        "in_stock": product.in_stock,
+        "category": product.category,
+        "checked": answer.checked,
+        "web": product.source == "web",
+        "reason": answer.reason,
+        "stores": stores,
+        "decided_by": budget.decided_by if budget is not None else None,
+        "detail": budget.detail if budget is not None else "",
+        "over": over,
+        "thumb": thumb(product),
+        "alternative": None if alt is None else {
+            "kind": alt[0], "name": display_name(alt[1].name), "url": alt[1].url,
+            "store": alt[1].store, "price": alt[1].price_gel,
+        },
+    }  # fmt: skip
+
+
+def agent_events(
+    step: dict[str, Any], thumb: Callable[[Product], dict[str, str] | None] = lambda _p: None
+) -> list[tuple[str, dict[str, Any]]]:
     """One agent event (agent/graph.py) as the page's server-sent events.
 
-    tool_start / tool_done: one line per tool call in the AI panel. search_web also opens
-    the "From the web" section (web_start) and fills it with cards (web). answer: ai_done,
-    with `refs` (the card id for each product number the AI used, so "[n]" can jump to
-    its card) and `link` (the store page of the pick). Model timings are not sent.
+    tool_start / tool_done: one step each on the pick card and in the chat. search_web
+    also opens the "From the web" section (web_start) and fills it with cards (web).
+    answer: ai_done, with `refs` (the card id for each product number the AI used, so
+    "[n]" can jump to its card), `link` (the store page of the pick) and `pick` (the pick
+    card's facts, pick_json; thumb gives its picture). Model timings are not sent.
     """
     kind = step["type"]
     if kind == "catalog":  # code's catalog search: "Searched catalog: 14 found"
@@ -662,10 +791,11 @@ def agent_events(step: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
         found: list[Found] = step["found"]
         pick = step["answer"].product
         link = {"url": pick.url, "store": pick.store} if pick is not None else None
+        card = pick_json(step["answer"], found, step.get("budget"), thumb)
         return [(
             "ai_done",
             {"text": step["answer"].text, "reason": step["answer"].reason,
-             "refs": [f.card_id for f in found], "link": link},
+             "refs": [f.card_id for f in found], "link": link, "pick": card},
         )]  # fmt: skip
     return []  # "model" events: timings for logs and measurements only
 
