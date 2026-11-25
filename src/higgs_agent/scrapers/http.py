@@ -116,10 +116,13 @@ class PoliteClient:
         timeout: float = REQUEST_TIMEOUT_S,
         max_retries: int = MAX_RETRIES,
         session: requests.Session | None = None,
+        cache_max_age_s: float | None = None,
     ) -> None:
         """Args:
         delay_s: minimum seconds between requests to the same host.
         cache_dir: where to cache pages (data/raw); None disables the cache.
+        cache_max_age_s: a cached page older than this is fetched again (Scout: 6 hours);
+            None = cached pages never expire (the scraper's development cache).
         timeout: seconds before a request gives up.
         max_retries: attempts for 429/5xx/timeouts/connection errors.
         session: an existing requests.Session (tests pass a fake one).
@@ -128,6 +131,7 @@ class PoliteClient:
         self.cache_dir = cache_dir
         self.timeout = timeout
         self.max_retries = max_retries
+        self.cache_max_age_s = cache_max_age_s
         self.session = session or requests.Session()
         self.session.headers.update({"User-Agent": user_agent(), "Accept-Language": "en,ka;q=0.8"})
         self._next_request_at: dict[str, float] = {}  # host -> earliest time for the next request
@@ -241,6 +245,12 @@ class PoliteClient:
         """Cached page, stored as gzip of 'final-url\\nhtml'; None if not cached."""
         path = self._cache_path(url)
         if path is None or not path.exists():
+            return None
+        # Too old: fetch it again (the file's modification time is when it was cached).
+        if (
+            self.cache_max_age_s is not None
+            and time.time() - path.stat().st_mtime > self.cache_max_age_s
+        ):
             return None
         final_url, _, text = gzip.decompress(path.read_bytes()).decode("utf-8").partition("\n")
         return Page(url=final_url, text=text)

@@ -1,0 +1,25 @@
+{
+  "store": "itworks.ge",
+  "product_urls": {
+    "method": "sitemap",
+    "sitemaps": "auto",
+    "url_pattern": "/view/[A-Za-z]+/\\d+"
+  },
+  "extract": {
+    "method": "selectors",
+    "selectors": {
+      "name": "h1",
+      "name_strip": "^[^:]{1,40}:\\s*",
+      "price": "#current-price .amount",
+      "old_price": "#old-price .amount",
+      "in_stock": "#stock-by-branches-container .in-stock",
+      "out_of_stock": "#stock-by-branches-container .out-of-stock",
+      "condition": "#product-condition span",
+      "sku": "#product-code span",
+      "image": "a.fancybox.shown img@src",
+      "breadcrumbs": ".breadcrumb a"
+    }
+  },
+  "currency": "GEL",
+  "learned_by": "hand"
+}

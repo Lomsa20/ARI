@@ -311,7 +311,18 @@ A second agent that grows the catalog: discover -> qualify -> learn (a recipe pe
 - New tables: `stores` (status candidate/review/approved/rejected/broken, qualify_score/reason, found_via), `recipes` (versioned JSON), `scout_runs` (step, counts, `model_calls`).
 - New `products` columns: `store_id`, `origin` (seed/scout/agent; **the spec's `source`**: `products.source` already means how a product was read, jsonld/html/llm/web), `first_seen`, `last_seen`, `price_checked_at`, `missing_runs` (3 -> in_stock false). Added by ALTER TABLE, instant. Run only by Scout commands, not `db.connect()`: the scrape and the page don't need them, and `db.upsert` leaves them at their defaults (the next `link()` fills store_id).
 - `link()` seeds `stores`, idempotently: stores.yaml entries (enabled with products = approved; enabled with none read = broken, with the last scrape's notes; disabled = rejected with status/notes), the `store_candidates` queue (queued -> candidate, passed -> review, failed -> rejected), and stores only seen in products. Every product gets its store_id; seen times start at scraped_at.
-- Tried on a copy of the real catalog (2026-11-25): 28 stores (15 approved, 2 broken: veli.store, eleqtroni.ge; 11 rejected), 43,016 products linked as seed in 1.4 s; a second run changes nothing. **Not yet applied to data/catalog.db: waiting for the user's OK.**
+- Applied to data/catalog.db on 2026-11-25 after the user's OK: 28 stores (15 approved, 2 broken: veli.store, eleqtroni.ge; 11 rejected), 43,026 products linked as seed.
+
+**Step 2, recipe runner** (`scout/recipe.py`, `scout/runner.py`):
+- **Recipe:** the spec's JSON (`product_urls` {method, sitemaps "auto"|list, url_pattern, start_urls, exclude}, `extract` {method jsonld|selectors, selectors = `ExtractRules`}, `search_url`, `currency`, `learned_by`, `validated_on`, `success_rate`) mapped one to one onto `StoreConfig` (`store_config()`, delay 2 s). Stored versioned (`save_recipe`, `latest_recipe`). Hand-written ones live in `config/scout/` (`itworks.ge.json`); load one with `higgs scout recipe <domain> --set file`.
+- **`run_recipe(conn, domain, step=ingest|refresh, limit=)`:** for approved stores only. It runs `check_access`, `discover`, then for each page `extract_product`, `map_category`, `build_product`.
+  - Validation (the spec's): a name, a price in (0, 100,000), GEL, a URL on the store's domain, an absolute image URL. Failures are skipped and counted by reason.
+  - `db.upsert`, then Scout's columns: origin "scout" only for products it added (seed stays seed), store_id, last_seen, price_checked_at, missing_runs 0. Counts added / updated (price or stock changed, listed in `changes`) / unchanged.
+  - Success = valid / fetched; below 0.8 the store becomes broken, with the reason.
+  - A full refresh that worked: products missing from the store's list get missing_runs + 1, at 3 in_stock = 0. A limited run never applies this.
+  - One `scout_runs` row per run, model_calls 0.
+  - `PoliteClient(cache_max_age_s=6 h)` (new option): pages read within 6 hours aren't fetched again.
+- **Real store (2026-11-25), itworks.ge, `higgs scout ingest itworks.ge --limit 50`:** 104 s at 2 s/request, 50/50 valid, 2 updated, 48 unchanged, 0 added (all already seed products), 0 model calls. A refresh 2 minutes later: 5 s from the cache, 50 unchanged. Found 1,000 URLs because a limited run reads at most 20x the limit. Its stock selectors leave in_stock empty on ~25% of pages (457/1,888 in the catalog too): a recipe weakness, for Learn to improve.
 
 ## LLM usage (`config.py`)
 
@@ -353,7 +364,8 @@ langchain, langchain-anthropic, langchain-ollama, requests, lxml, pyyaml, pydant
 | `ask "<request>"`: the agent; prints each tool call as it happens, then the pick and its link (also `./run.sh ask`) | done (2026-11-23) |
 | `chat`: multi-turn chat with memory; each message refines the last request; `/new` starts a new thread, `/quit` ends | done (2026-11-24) |
 | `eval [--semantic/--no-semantic]`: run `eval/queries.yaml`, write `eval/results.md` | done (search); agent metrics at M5 |
-| `scout init [--db PATH]`: Scout step 1 (tables, stores seeded, products linked) | built 2026-11-25; on the real catalog after the user's OK |
+| `scout init [--db PATH]`: Scout step 1 (tables, stores seeded, products linked) | done 2026-11-25 (applied) |
+| `scout recipe <domain> [--set FILE]` / `scout ingest <domain> [--limit N]` / `scout refresh <domain> [--limit N]` / `scout runs`: step 2 | built 2026-11-25; waiting for the user's OK |
 
 ## Code comments (rules from the spec; follow in every file)
 
@@ -399,7 +411,9 @@ src/higgs_agent/
   web/timings.py             "usually about N s" (median of the last 20 AI answers)
   web/history.py             search history (table search_history)
   agent/chat.py              chat follow-ups merged into the last request; thread memory
-  scout/    schema.py (Scout's tables; seed stores; products linked)  (more per build step)
+  scout/    schema.py (Scout's tables; seed stores; products linked)  recipe.py (recipes)
+            runner.py (ingest / refresh by recipe, code only)  (more per build step)
+config/scout/                hand-written Scout recipes (itworks.ge.json)
   cli.py
 run.sh                       ./run.sh web (web page) or ./run.sh "<request>" [--ai] (CLI)
 config/synonyms.yaml         Georgian <-> English search synonyms (commented)

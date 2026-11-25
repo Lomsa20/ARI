@@ -65,3 +65,8 @@ One line per decision made without asking, newest last (brief: next-round-brief.
 - 2026-11-25 · scout step 1: Scout's tables are created by Scout commands (`higgs scout init`), not by `db.connect()`; the scraper and the web page don't depend on them.
 - 2026-11-25 · scout step 1: seed stores = config/stores.yaml (enabled with products: approved; enabled with none read: broken; disabled: rejected with its notes) plus the store_candidates queue; stores.yaml stays the nightly scrape's list for now.
 - 2026-11-25 · scout step 1: tried on a copy of data/catalog.db (SQLite backup API); the real catalog waits for the user's OK, as the spec asks after each step.
+- 2026-11-25 · scout step 1 applied to data/catalog.db (user: "1a"); `origin` for seed/scout/agent ("2a"); step 2's recipe store itworks.ge with a 50-product demo run ("3a"); stores.yaml stays the nightly list until step 6 ("4a").
+- 2026-11-25 · scout step 2: a recipe is the scraper's StoreConfig in the spec's JSON shape; its "fallback_selectors" use the scraper's selector format (ExtractRules), so the spec's "availability" is the in_stock / out_of_stock pair.
+- 2026-11-25 · scout step 2: Scout re-reading a seed product keeps origin "seed" (origin = who added it); only products Scout adds get "scout".
+- 2026-11-25 · scout step 2: the missing-product rule runs only on full refreshes that met the 80% success rate: a demo run (limit) or a broken run would otherwise mark good products missing.
+- 2026-11-25 · scout step 2: Scout's runs use a 6-hour page cache (PoliteClient cache_max_age_s), as the spec asks; the nightly scrape's cache is unchanged.

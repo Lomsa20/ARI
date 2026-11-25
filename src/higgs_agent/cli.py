@@ -30,6 +30,7 @@ import gzip
 import logging
 import time
 from collections import Counter
+from pathlib import Path
 from typing import Annotated
 
 import typer
@@ -196,6 +197,110 @@ def scout_init(
         "products by origin: "
         + ", ".join(f"{k} {v:,}" for k, v in report.products_by_origin.items())
     )
+
+
+@scout_app.command("recipe")
+def scout_recipe(
+    domain: Annotated[str, typer.Argument(help="A store in Scout's stores table")],
+    set_file: Annotated[
+        str | None, typer.Option("--set", help="A recipe JSON file to store as the next version")
+    ] = None,
+) -> None:
+    """Show a store's newest recipe, or store a hand-written one (--set file.json)."""
+    import json
+
+    from higgs_agent.scout.recipe import Recipe, latest_recipe, save_recipe
+    from higgs_agent.scout.schema import ensure_schema
+
+    conn = db.connect()
+    ensure_schema(conn)
+    row = conn.execute("SELECT id FROM stores WHERE domain = ?", (domain,)).fetchone()
+    if row is None:
+        raise typer.BadParameter(f"{domain} is not in Scout's stores (run `higgs scout init`)")
+    if set_file:
+        recipe = Recipe(**json.loads(Path(set_file).read_text(encoding="utf-8")))
+        typer.echo(f"{domain}: recipe version {save_recipe(conn, row['id'], recipe)} stored")
+    found = latest_recipe(conn, row["id"])
+    if found is None:
+        typer.echo(f"{domain}: no recipe yet")
+        return
+    version, recipe = found
+    typer.echo(f"{domain} recipe v{version}:")
+    typer.echo(json.dumps(recipe.model_dump(exclude_none=True), indent=2, ensure_ascii=False))
+
+
+def _scout_run(domain: str, step: str, limit: int | None) -> None:
+    """Run ingest or refresh for one store and print its report."""
+    _setup_logging(verbose=False, quiet_console=True)
+    from higgs_agent.scout.runner import run_recipe
+
+    started = time.monotonic()
+    r = run_recipe(db.connect(), domain, step=step, limit=limit)
+    typer.echo(f"{step} {domain} (recipe v{r.recipe_version}), {time.monotonic() - started:.0f} s:")
+    typer.echo(
+        f"  product URLs listed: {r.found:,}; pages fetched: {r.fetched} (errors: {r.errors})"
+    )
+    typer.echo(
+        f"  valid products: {r.valid}: added {r.added}, updated {r.updated}, unchanged {r.unchanged}"
+    )
+    stock = {1: "in stock", 0: "out of stock", None: "stock unknown"}
+    for name, (old_price, old_stock), (price, in_stock) in r.changes[:10]:
+        typer.echo(
+            f"    changed: {name[:60]}: {old_price} GEL, {stock[old_stock]} -> {price} GEL, {stock[in_stock]}"
+        )
+    typer.echo("  skipped: " + (", ".join(f"{k} {v}" for k, v in r.skipped.items()) or "none"))
+    if step == "refresh":
+        typer.echo(
+            f"  missing from the store's list: {r.missing}; now out of stock: {r.marked_out}"
+            + ("  (not applied: a limited run sees only part of the list)" if limit else "")
+        )
+    typer.echo(
+        f"  success rate: {r.success_rate}; store status: {r.status}; model calls: {r.model_calls}"
+    )
+    if r.notes.startswith(("stopped", "no response")):
+        typer.echo(f"  {r.notes}")
+
+
+@scout_app.command("ingest")
+def scout_ingest(
+    domain: Annotated[str, typer.Argument(help="An approved store with a recipe")],
+    limit: Annotated[
+        int | None, typer.Option(help="Read only N product pages (a demo run)")
+    ] = None,
+) -> None:
+    """Build step 2: read an approved store's products with its recipe (code only)."""
+    _scout_run(domain, "ingest", limit)
+
+
+@scout_app.command("refresh")
+def scout_refresh(
+    domain: Annotated[str, typer.Argument(help="An approved store with a recipe")],
+    limit: Annotated[
+        int | None, typer.Option(help="Read only N product pages (a demo run)")
+    ] = None,
+) -> None:
+    """Re-read a store with its recipe: prices, stock, last_seen; a full run also marks
+    products missing 3 runs in a row out of stock."""
+    _scout_run(domain, "refresh", limit)
+
+
+@scout_app.command("runs")
+def scout_runs(limit: Annotated[int, typer.Option(help="Rows to show")] = 10) -> None:
+    """The newest scout_runs rows (the run log)."""
+    from higgs_agent.scout.schema import ensure_schema
+
+    conn = db.connect()
+    ensure_schema(conn)
+    for r in conn.execute(
+        "SELECT r.id, r.step, s.domain, r.started_at, r.finished_at, r.found, r.added, r.updated, "
+        "r.errors, r.model_calls, r.notes FROM scout_runs r LEFT JOIN stores s ON s.id = r.store_id "
+        "ORDER BY r.id DESC LIMIT ?",
+        (limit,),
+    ):
+        typer.echo(
+            f"#{r[0]} {r[1]:8} {r[2] or '-':16} {r[3]} found {r[5]} added {r[6]} "
+            f"updated {r[7]} errors {r[8]} model calls {r[9]} | {r[10] or ''}"
+        )
 
 
 @app.command(name="discover")
