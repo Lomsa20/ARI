@@ -295,6 +295,24 @@ START -> agent -(tool calls)-> tools -(a check settled the pick)-> answer -> END
 - Run 2 (after the fixes, but the machine was busy: a 44-minute SQL query and the user's own searches on Ollama): live check median 3.1 s, slowest 5.0 s (the new deadline); BC547 now gets the guardrail web search (ddgs found nothing; loop 14.3 s); 8/17 hit the 40 s limit because single model calls took 20-33 s. Measure again on a quiet machine before judging the limit.
 - No tool call failed to parse in either run.
 
+## Scout (`src/higgs_agent/scout/`; spec `docs/scout-spec.md`, started 2026-11-25)
+
+A second agent that grows the catalog: discover -> qualify -> learn (a recipe per store, the model at most once) -> ingest -> refresh, all control flow in code. Built step by step; **the user OKs each step before the next** (the spec's rule).
+
+**Reuse plan** (told to the user before writing code):
+- **Scraper:** `PoliteClient` for every request (robots.txt, per-host delay, retries, bot-challenge detection); Scout adds a 2 s delay and a 6 h cache age. `discover()` for product URLs, `extract_jsonld`/`extract_product` for fields.
+- **Recipe:** a `StoreConfig` (sitemap, product_url_pattern, start_urls, `extract:` CSS selectors) stored as JSON in `recipes` instead of stores.yaml. So Ingest = `pipeline.run_store()` with that config and the LLM fallback off (no model call per product).
+- **Discovery:** `onboarding.discover_candidates`' ddgs search and denylist; `vet_store`'s checks inform Qualify (which is lighter: homepage + one category page + a model score).
+- **Categorizer:** `map_category` and `normalize`, inside `run_store`.
+- **Model:** `ai_pick.make_local_llm` (qwen3:8b, thinking off, temperature 0) with `with_structured_output(..., method="json_schema")`, which sets Ollama's `format`; `num_ctx` 8192 is to be added.
+- **The chat's unknown stores:** the chat's web search already queues them (`toolbox.new_store`); they become Scout candidates.
+
+**Step 1, schema** (`scout/schema.py`, `higgs scout init [--db PATH]`):
+- New tables: `stores` (status candidate/review/approved/rejected/broken, qualify_score/reason, found_via), `recipes` (versioned JSON), `scout_runs` (step, counts, `model_calls`).
+- New `products` columns: `store_id`, `origin` (seed/scout/agent; **the spec's `source`**: `products.source` already means how a product was read, jsonld/html/llm/web), `first_seen`, `last_seen`, `price_checked_at`, `missing_runs` (3 -> in_stock false). Added by ALTER TABLE, instant. Run only by Scout commands, not `db.connect()`: the scrape and the page don't need them, and `db.upsert` leaves them at their defaults (the next `link()` fills store_id).
+- `link()` seeds `stores`, idempotently: stores.yaml entries (enabled with products = approved; enabled with none read = broken, with the last scrape's notes; disabled = rejected with status/notes), the `store_candidates` queue (queued -> candidate, passed -> review, failed -> rejected), and stores only seen in products. Every product gets its store_id; seen times start at scraped_at.
+- Tried on a copy of the real catalog (2026-11-25): 28 stores (15 approved, 2 broken: veli.store, eleqtroni.ge; 11 rejected), 43,016 products linked as seed in 1.4 s; a second run changes nothing. **Not yet applied to data/catalog.db: waiting for the user's OK.**
+
 ## LLM usage (`config.py`)
 
 - Built with `init_chat_model(LLM_MODEL, model_provider=LLM_PROVIDER, ...)`. The defaults are `"anthropic"`, `"claude-haiku-5-5"`. The one-line switches are `"claude-sonnet-5-5"`, or `"ollama"` + `"qwen3:8b"`.
@@ -335,6 +353,7 @@ langchain, langchain-anthropic, langchain-ollama, requests, lxml, pyyaml, pydant
 | `ask "<request>"`: the agent; prints each tool call as it happens, then the pick and its link (also `./run.sh ask`) | done (2026-11-23) |
 | `chat`: multi-turn chat with memory; each message refines the last request; `/new` starts a new thread, `/quit` ends | done (2026-11-24) |
 | `eval [--semantic/--no-semantic]`: run `eval/queries.yaml`, write `eval/results.md` | done (search); agent metrics at M5 |
+| `scout init [--db PATH]`: Scout step 1 (tables, stores seeded, products linked) | built 2026-11-25; on the real catalog after the user's OK |
 
 ## Code comments (rules from the spec; follow in every file)
 
@@ -380,12 +399,14 @@ src/higgs_agent/
   web/timings.py             "usually about N s" (median of the last 20 AI answers)
   web/history.py             search history (table search_history)
   agent/chat.py              chat follow-ups merged into the last request; thread memory
+  scout/    schema.py (Scout's tables; seed stores; products linked)  (more per build step)
   cli.py
 run.sh                       ./run.sh web (web page) or ./run.sh "<request>" [--ai] (CLI)
 config/synonyms.yaml         Georgian <-> English search synonyms (commented)
 config/discovery.yaml        store discovery: approval mode, queries, vetting thresholds, denylist
 deploy/                      nightly.sh, weekly-discover.sh, systemd/ timers, install-timers.sh
 docs/redesign-spec.md        the current web page design (user's redesign, 2026-11-25)
+docs/scout-spec.md           Scout, the catalog-growing agent (user's spec, 2026-11-25)
 docs/design.md               the earlier web page design plan + screenshot review
 tests/      conftest.py (FakeSession, StubLLM), one test file per module, test_live.py,
             fixtures/<store>/product1.html.gz + .url (real pages)

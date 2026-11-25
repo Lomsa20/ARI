@@ -164,6 +164,40 @@ def stores_approve(
     typer.echo(approve(db.connect(), domain.strip().lower().removeprefix("www."), scrape=scrape))
 
 
+# ===== Scout: the agent that grows the catalog (docs/scout-spec.md) =====
+scout_app = typer.Typer(no_args_is_help=True)
+app.add_typer(scout_app, name="scout", help="Scout: discover, qualify, learn and ingest stores")
+
+
+@scout_app.command("init")
+def scout_init(
+    db_path: Annotated[
+        str | None, typer.Option("--db", help="Another catalog file (e.g. a copy to try it on)")
+    ] = None,
+) -> None:
+    """Build step 1: Scout's tables, the stores the project knows (config/stores.yaml and
+    the discovery queue), and every product linked to its store (origin = seed).
+    Idempotent: a second run changes nothing."""
+    from higgs_agent.scout.schema import link
+
+    report = link(db.connect(db_path))
+    typer.echo(
+        f"columns added to products: {', '.join(report.columns_added) or 'none (already there)'}"
+    )
+    typer.echo(f"stores added: {report.stores_added}")
+    typer.echo(
+        "stores by status: " + ", ".join(f"{k} {v}" for k, v in report.stores_by_status.items())
+    )
+    typer.echo(
+        f"products linked to a store now: {report.products_linked:,}; still unlinked: {report.unlinked}"
+    )
+    typer.echo(f"products given first/last-seen times now: {report.seen_filled:,}")
+    typer.echo(
+        "products by origin: "
+        + ", ".join(f"{k} {v:,}" for k, v in report.products_by_origin.items())
+    )
+
+
 @app.command(name="discover")
 def discover_command(
     search: Annotated[

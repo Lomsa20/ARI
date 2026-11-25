@@ -59,3 +59,9 @@ One line per decision made without asking, newest last (brief: next-round-brief.
 - 2026-11-25 · redesign 2: the "widened search" question is code (agent/clarify.py), only for computers: "fits the budget" = the best graphics chip within the budget (laptop chip scores), else the dearest, new and in stock; a part over budget keeps the budget rule's "nothing under N; the cheapest is X".
 - 2026-11-25 · redesign 2: removing a chip or answering the question sends the exact request (`request=`), shown as "Without ≤ 1,600 ₾" or the answer's label; "See all N matches" and "Open in Browse" open Browse with the request.
 - 2026-11-25 · redesign 2: conversation titles are built by the page from the stored chips ("RTX 5060, then laptops"), in the UI language; the History drawer on Home and Browse lists conversations.
+- 2026-11-25 · scout step 1: the spec's products `source` (seed/scout/agent) is a new column `origin`: `source` already records how a product was read (jsonld/html/llm/web) and code depends on it.
+- 2026-11-25 · scout step 1: `products.url` stays unique across the catalog (the spec asks "unique per store"; global is stricter, and the upsert key).
+- 2026-11-25 · scout step 1: a `missing_runs` column was added (not in the spec's list): the "missing from 3 runs in a row" rule needs a counter.
+- 2026-11-25 · scout step 1: Scout's tables are created by Scout commands (`higgs scout init`), not by `db.connect()`; the scraper and the web page don't depend on them.
+- 2026-11-25 · scout step 1: seed stores = config/stores.yaml (enabled with products: approved; enabled with none read: broken; disabled: rejected with its notes) plus the store_candidates queue; stores.yaml stays the nightly scrape's list for now.
+- 2026-11-25 · scout step 1: tried on a copy of data/catalog.db (SQLite backup API); the real catalog waits for the user's OK, as the spec asks after each step.
