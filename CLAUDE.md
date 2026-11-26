@@ -375,6 +375,16 @@ A second agent that grows the catalog: discover -> qualify -> learn (a recipe pe
   - **Not yet verified:** Gemini's real answers (the 503s above). The user's `.env` had the key as GEMINI_API_KEY, to be renamed.
 - **Tests:** `tests/test_hosting.py`.
 
+**Public-site guards** (security review fixes, 2026-11-26; `web/guard.py`, tests in `tests/test_guard.py`):
+- **Rate limits:** per visitor 5 agent turns a minute and 1 open stream; at most 2 agent runs at once overall. Over a limit, `/api/chat` and `/api/stream` send a `busy` event, and the page says "busy, try again in a moment". The visitor is the last `X-Forwarded-For` entry (Render's proxy adds it), else the socket's peer. A watcher frees a slot within 1 s of the browser closing the stream. Tests pass looser `Limits` to `create_app`.
+- **Guest mode:** the `GuestSession` ASGI middleware gives each browser an anonymous `higgs_session` cookie (128 random bits; HttpOnly, SameSite=Lax, Secure behind https). `search_history.session` scopes the history, conversations and deletes (`session=None` = all rows, for the CLI). The agent's memory key is `<session[:16]>-<thread>`.
+- **Input cap:** over 200 characters (q, message, request) → `/api/search` answers 400 `{"error": "too_long"}`, and the streams send a `too_long` event. Thread ids are capped at 64 characters. The page inputs have `maxlength="200"`.
+- **Approved stores only:** `db.approved_domains` = enabled stores.yaml entries + Scout `stores` approved − blocked. `PoliteClient(allowed_hosts=...)` follows redirects by hand (`MAX_REDIRECTS` 5), checking each hop's host (and its robots.txt) before requesting it; `HostNotAllowed` is a `requests.RequestException`. It is used by the live check, check_price and web search (`db.approved_host`, re-read every 10 min). Web search fetches only approved stores' pages; other `.ge` hosts are only queued as candidates (`new_store`).
+- **Agent memory:** `graph.touch_thread` keeps at most 200 threads and drops threads idle for 1 h (`MEMORY.delete_thread`). A dropped chat continues from its stored turns.
+- **Errors:** the browser gets codes only: `ai_error {code: ai_unavailable}`, `web {status: unavailable, code: web_unavailable}`, `fallback {code: time_limit|model_error}`, and tool details without error texts (`public_detail`). The details go to the server log.
+- **Store suggestions:** at most 20 a day (all visitors, since midnight UTC), else status `limit`.
+- **Time limits per provider** (`config`): Gemini 1 retry and 15 s per call (`HOSTED_RETRIES`, `HOSTED_TIMEOUT_S`). The agent loop gets 60 s locally (qwen3:8b on the CPU) and 45 s hosted (`AGENT_LOOP_S`).
+
 ## Dependencies
 
 langchain, langchain-anthropic, langchain-ollama, requests, lxml, pyyaml, pydantic, python-dotenv, ddgs (web search, no API key; replaces Tavily), rapidfuzz (typos), chromadb (vectors; used directly, without langchain-chroma), fastapi + uvicorn (web page), langgraph (the agent, since 2026-11-23), langchain-google-genai (the hosted agent on Render, 2026-11-26); dev: pytest, ruff. Beyond the spec's list:

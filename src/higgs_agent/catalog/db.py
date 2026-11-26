@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -324,6 +325,59 @@ def add_candidate(conn: sqlite3.Connection, domain: str, source: str) -> bool:
     )
     conn.commit()
     return cursor.rowcount == 1
+
+
+def candidates_since(conn: sqlite3.Connection, source: str, since: datetime) -> int:
+    """How many candidates `source` queued at or after `since` (the page's daily cap on
+    store suggestions counts "web-form" ones since midnight UTC)."""
+    row = conn.execute(
+        "SELECT COUNT(*) FROM store_candidates WHERE source = ? AND found_at >= ?",
+        (source, since.isoformat(timespec="seconds")),
+    ).fetchone()
+    return row[0]
+
+
+# ===== Approved stores (the only hosts the public site fetches) =====
+def approved_domains(conn: sqlite3.Connection | None = None) -> set[str]:
+    """The stores the site may fetch pages from (security review, 2026-11-26): the
+    enabled stores in config/stores.yaml, plus Scout's approved stores (table `stores`,
+    when Scout's tables exist), minus any marked blocked by a scraper run."""
+    from higgs_agent.config import load_stores  # here: config imports nothing from db
+
+    domains = {s.domain for s in load_stores() if s.enabled}
+    if conn is not None:
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        if "stores" in tables:
+            domains |= {
+                r[0] for r in conn.execute("SELECT domain FROM stores WHERE status = 'approved'")
+            }
+        domains -= {d for d, s in load_store_statuses(conn).items() if s.status == "blocked"}
+    return domains
+
+
+def host_approved(host: str, domains: set[str]) -> bool:
+    """Whether a host belongs to an approved store: the domain itself or a subdomain of
+    it ("www.pcshop.ge", "shop.pcshop.ge"), never a look-alike ("evilpcshop.ge")."""
+    host = host.lower().rstrip(".")
+    return any(host == d or host.endswith("." + d) for d in domains)
+
+
+_APPROVED_TTL_S = 600  # approved_host re-reads the approved stores every 10 minutes
+_approved_cache: list = [0.0, set()]  # [when read (time.monotonic), the domains]
+
+
+def approved_host(host: str) -> bool:
+    """host_approved against the catalog's approved stores (data/catalog.db), re-read
+    every _APPROVED_TTL_S seconds: the allowed_hosts check of the site's HTTP clients
+    (live price checks, check_price, web search)."""
+    if time.monotonic() - _approved_cache[0] > _APPROVED_TTL_S:
+        conn = connect()
+        try:
+            _approved_cache[1] = approved_domains(conn)
+        finally:
+            conn.close()
+        _approved_cache[0] = time.monotonic()
+    return host_approved(host, _approved_cache[1])
 
 
 def load_candidates(conn: sqlite3.Connection, status: str | None = None) -> list[StoreCandidate]:

@@ -27,12 +27,19 @@ Everything the page shows comes from the catalog or the store pages. The agent's
 is a sentence code writes from a template; it cites products by their number in the
 lists the model saw ("[2]"), and the page drops any citation that isn't on the page.
 
+Public-site guards (web/guard.py; security review, 2026-11-26): rate limits on agent
+turns (a friendly "busy" event over them), inputs over 200 characters refused (a
+"too_long" event or a 400 with that code), guest sessions (each browser sees only its own
+history and conversations), a daily cap on store suggestions, and generic error codes to
+the browser (details only in the server's log).
+
 Pipeline position: scrape -> catalog -> search -> [user interface]. Started by `higgs web`
 (or `./run.sh web`). The CLI keeps working alongside it.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -40,19 +47,20 @@ import sqlite3
 import time
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlencode
 
 from fastapi import FastAPI, Query, Request
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from higgs_agent.agent.chat import Memory, constraints, merge_request, thread_memory
 from higgs_agent.agent.clarify import clarify
-from higgs_agent.agent.graph import AGENT_MAX_TOKENS, Answer, run_agent
+from higgs_agent.agent.graph import AGENT_MAX_TOKENS, MAX_THREAD_CHARS, Answer, run_agent
 from higgs_agent.agent.live import Live, check_live
 from higgs_agent.agent.tools import CHECK_TIMEOUT_S, Found, Toolbox
 from higgs_agent.ai_pick import agent_model_name, ai_unavailable, make_agent_llm
@@ -77,6 +85,14 @@ from higgs_agent.search.hybrid import HybridResult, VectorSearch, hybrid_search
 from higgs_agent.search.keyword import Filters, filter_sql, parse_request
 from higgs_agent.search.web import WebSearchUnavailable, search_web
 from higgs_agent.web import history
+from higgs_agent.web.guard import (
+    MAX_INPUT_CHARS,
+    SUGGESTIONS_PER_DAY,
+    GuestSession,
+    Limits,
+    client_ip,
+    too_long,
+)
 from higgs_agent.web.timings import PickTimes
 
 log = logging.getLogger(__name__)
@@ -310,13 +326,19 @@ def create_app(
     web_enabled: bool = WEB_SEARCH_ENABLED,
     fetch_page: Callable[[str], Page] | None = None,
     pick_times: PickTimes | None = None,
+    limits: Limits | None = None,
+    suggestions_per_day: int = SUGGESTIONS_PER_DAY,
 ) -> FastAPI:
     """Build the FastAPI app. The arguments let tests swap in an in-memory catalog, a fake
     web search, a fake LLM, no vector index and a fake page fetch (the agent's
     check_price), so no test touches the network. pick_times: where the AI answer
-    times are kept (default data/ai_pick_times.json)."""
+    times are kept (default data/ai_pick_times.json). limits: the agent turns' rate
+    limits (web/guard.py; tests pass looser ones); suggestions_per_day: the store
+    suggestions accepted per day."""
     times = pick_times or PickTimes()
+    limits = limits or Limits()
     app = FastAPI(title="Parts finder", docs_url=None, redoc_url=None)
+    app.add_middleware(GuestSession)  # request.state.session: the browser's guest session
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
     # Product thumbnails made by `higgs thumbs` (catalog/images.py): local, so the page
     # shows pictures without calling the stores and works offline.
@@ -448,8 +470,9 @@ def create_app(
         }
 
     # ----- Catalog results -----
-    @app.get("/api/search")
+    @app.get("/api/search", response_model=None)  # a dict, or a 400 JSONResponse
     async def search(
+        request: Request,
         q: str = "",
         category: list[str] = Query(default=[]),  # noqa: B008 - FastAPI's way to read ?category=a&category=b
         store: list[str] = Query(default=[]),  # noqa: B008
@@ -459,10 +482,13 @@ def create_app(
         sort: Sort = "relevance",
         page: int = 1,
         record: bool = False,
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any] | JSONResponse:
         """One page of catalog results, grouped into cards, with the totals the page
         needs for "Showing 25-48 of 2,832" and the page links. The search itself blocks
-        (SQLite, one embedding call), so it runs in a worker thread."""
+        (SQLite, one embedding call), so it runs in a worker thread. A query over
+        MAX_INPUT_CHARS gets HTTP 400 {"error": "too_long"} (the page shows a message)."""
+        if too_long(q):
+            return JSONResponse({"error": "too_long", "max": MAX_INPUT_CHARS}, status_code=400)
         filters = filters_from(category, store, min_price, max_price, in_stock)
         found = await run_in_threadpool(search_page, q, filters, sort, page)
         counts = await run_in_threadpool(category_counts, q, filters)
@@ -472,7 +498,7 @@ def create_app(
         history_id = None
         if record and q.strip():
             params = page_params(q, category, store, min_price, max_price, in_stock, sort)
-            history_id = history.add(connect(), q.strip(), params)
+            history_id = history.add(connect(), q.strip(), params, session=request.state.session)
         # Each card's picture: the largest thumbnailed image among its stores' offers.
         images = best_images(
             connect(), [[o.image_url or "" for o in c.offers] for c in found.cards]
@@ -512,29 +538,93 @@ def create_app(
     ) -> StreamingResponse:
         """Server-sent events for the slow parts (see module docstring). thread: the chat
         conversation a new search starts (the chat panel continues it); history_id: the
-        search-history row that gets the agent's answer."""
+        search-history row that gets the agent's answer. Rate-limited like a chat turn."""
+        if too_long(q) or (thread is not None and len(thread) > MAX_THREAD_CHARS):
+            return sse(refusal("too_long"))
         filters = filters_from(category, store, min_price, max_price, in_stock)
-        events = _events(request, q, filters, sort, ai, thread=thread, history_id=history_id)
-        # X-Accel-Buffering: no stops proxies (if any) from holding events back.
+        session = request.state.session
+        if history_id is not None and not history.owns(connect(), history_id, session):
+            history_id = None  # another browser's row: the answer isn't written there
+        events = _events(request, q, filters, sort, ai, thread=agent_thread(session, thread),
+                         history_id=history_id)  # fmt: skip
+        return sse(limited(request, events))
+
+    # ----- The guards around a stream -----
+    def sse(events: AsyncIterator[str]) -> StreamingResponse:
+        """A server-sent-events response. X-Accel-Buffering: no stops proxies (if any)
+        from holding events back."""
         return StreamingResponse(
             events,
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
+    async def refusal(code: str) -> AsyncIterator[str]:
+        """A stream that only says why it was refused ("too_long" or "busy"), then "done":
+        the page shows a friendly message instead of an error."""
+        yield _event(code, {"code": code, "max": MAX_INPUT_CHARS})
+        yield _event("done", {})
+
+    async def limited(request: Request, events: AsyncIterator[str]) -> AsyncIterator[str]:
+        """`events`, if the visitor's rate limits and the global cap on agent runs allow
+        it (web/guard.py), else a "busy" event. The slot is given back when the stream
+        ends, or within a second of the visitor closing it (a watcher task: the agent
+        itself only notices between its steps, which can be 15 s apart)."""
+        visitor = client_ip(request)
+        if limits.admit(visitor) is not None:
+            log.info("busy: turn refused for a visitor (rate limit or agent cap)")
+            async for event in refusal("busy"):
+                yield event
+            return
+        released = False
+
+        def release_once() -> None:
+            """Give the slot back exactly once (watcher or the stream's end)."""
+            nonlocal released
+            if not released:
+                released = True
+                limits.release(visitor)
+
+        async def watch() -> None:
+            """Free the slot as soon as the visitor's connection is gone."""
+            while not await request.is_disconnected():
+                await asyncio.sleep(1)
+            release_once()
+
+        watcher = asyncio.create_task(watch())
+        try:
+            async for event in events:
+                yield event
+        finally:
+            watcher.cancel()
+            release_once()
+
+    def agent_thread(session: str, thread: str | None) -> str | None:
+        """The agent's memory key for a page's thread: namespaced by the guest session,
+        so one browser can't continue another's conversation by guessing its id."""
+        return f"{session[:16]}-{thread}" if thread else None
+
     def toolbox_for(filters: Filters) -> Toolbox:
         """The agent's tools for one question: the page's search (and its filters), the
         web search, and a polite client for live price checks (agent/tools.py)."""
-        client = PoliteClient(max_retries=1, timeout=CHECK_TIMEOUT_S)
+        # Approved stores only, each redirect's host checked (db.approved_host).
+        client = PoliteClient(
+            max_retries=1, timeout=CHECK_TIMEOUT_S, allowed_hosts=db.approved_host
+        )
         return Toolbox(
             search=lambda query, f: ranked(query, f, "relevance")[:2],
-            web_search=lambda query: web_search(query, conn=connect()),
+            web_search=lambda query: web_search(query, conn=connect(), new_store=queue_store),
             fetch_page=fetch_page or (lambda url: client.fetch(url, use_cache=False)),
             base_filters=filters,
             web_enabled=web_enabled,
             # Unknown Georgian stores the agent's web search finds: discovery candidates.
             new_store=lambda domain: db.add_candidate(connect(), domain, "agent web search"),
         )
+
+    def queue_store(domain: str) -> None:
+        """An unknown Georgian store the agent's web search saw (never fetched): queued
+        as a discovery candidate."""
+        db.add_candidate(connect(), domain, "agent web search")
 
     def clarify_json(q: str, budget: BudgetPick | None, filters: Filters) -> dict[str, Any] | None:
         """agent/clarify.py's options for the page (products as cards), or None.
@@ -553,13 +643,14 @@ def create_app(
             found[key] = product_json(product, thumb_of(product)) if product else None
         return found
 
-    async def memory_of(thread: str) -> Memory:
+    async def memory_of(thread: str, session: str) -> Memory:
         """The thread's last request and pick price: from the agent's memory (RAM), else
-        from the stored conversation (after a server restart the RAM is empty)."""
-        memory = await thread_memory(thread)
+        from this session's stored conversation (after a restart, or once the memory
+        dropped an idle thread, agent/graph.py touch_thread)."""
+        memory = await thread_memory(agent_thread(session, thread))
         if memory.request:
             return memory
-        turns = history.turns_of(connect(), thread)
+        turns = history.turns_of(connect(), thread, session=session)
         if not turns:
             return memory
         last = turns[-1]
@@ -629,8 +720,10 @@ def create_app(
                             history.set_result(connect(), history_id, data["text"], data)
                     yield _event(name, data)
         except Exception as e:  # noqa: BLE001 - Ollama down / model missing: say so
-            log.info("agent failed: %s", e)
-            yield _event("ai_error", {"reason": ai_unavailable(e)})
+            # The details stay in the server's log; the page gets a code and words it
+            # chose itself (an exception's text can name hosts, paths or keys' names).
+            log.warning("agent failed: %s (%s)", ai_unavailable(e), e)
+            yield _event("ai_error", {"code": "ai_unavailable"})
             if not web_searched:  # without the AI, the code rule decides about the web
                 async for event in _web_fallback(q, filters, sort):
                     yield event
@@ -657,7 +750,8 @@ def create_app(
             cards = [Card(id=f"w-{i}", product=p, offers=[p]) for i, p in enumerate(found)]
             yield _event("web", {"status": "ok", "cards": [card_json(c) for c in cards]})
         except WebSearchUnavailable as e:
-            yield _event("web", {"status": "unavailable", "reason": str(e)})
+            log.info("web fallback unavailable: %s", e)
+            yield _event("web", {"status": "unavailable", "code": "web_unavailable"})
 
     # ----- Chat with the agent (the side panel) -----
     @app.get("/api/chat")
@@ -678,69 +772,83 @@ def create_app(
         `request` (optional) is the exact request instead, for a removed chip or an answer
         to the agent's question. The "request" event says what is searched, with its chips
         (new or carried over); then the agent's events as for /api/stream, with the
-        thread's memory. Saved in the history, with the whole result."""
+        thread's memory. Saved in the history, with the whole result.
+        Guards: a message (or request) over MAX_INPUT_CHARS, or a thread id over
+        MAX_THREAD_CHARS, gets a "too_long" event; over the rate limits, "busy"."""
+        if too_long(message, exact) or len(thread) > MAX_THREAD_CHARS:
+            return sse(refusal("too_long"))
         filters = filters_from(category, store, min_price, max_price, in_stock)
+        session = request.state.session
 
         async def turn() -> AsyncIterator[str]:
             """The merged request, then the agent's events."""
-            merged = exact.strip() if exact else merge_request(await memory_of(thread), message)
+            memory = await memory_of(thread, session)
+            merged = exact.strip() if exact else merge_request(memory, message)
             params = page_params(merged, category, store, min_price, max_price, in_stock, sort)
-            row = history.add(
-                connect(), merged, params, kind="chat", thread=thread, message=message
-            )
+            row = history.add(connect(), merged, params, kind="chat", thread=thread,
+                              message=message, session=session)  # fmt: skip
             chips = constraints(merged, None if exact else message)
             yield _event("request", {"text": merged, "history_id": row, "chips": chips})
-            async for event in _events(request, merged, filters, sort, True, thread=thread,
-                                       history_id=row, user_text=message, chips=chips):  # fmt: skip
+            async for event in _events(request, merged, filters, sort, True,
+                                       thread=agent_thread(session, thread), history_id=row,
+                                       user_text=message, chips=chips):  # fmt: skip
                 yield event
 
-        return StreamingResponse(
-            turn(), media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-        )  # fmt: skip
+        return sse(limited(request, turn()))
 
     # ----- Conversations (the chat's sidebar) -----
+    # Guest mode: every call below sees only the browser's own session's rows
+    # (request.state.session, set by GuestSession); another browser's thread or row id
+    # finds nothing, and deleting it deletes nothing.
     @app.get("/api/conversations")
-    def conversation_list() -> dict[str, Any]:
-        """The chat conversations, most recently active first (web/history.py)."""
-        return {"items": history.conversations(connect())}
+    def conversation_list(request: Request) -> dict[str, Any]:
+        """This browser's chat conversations, most recently active first (web/history.py)."""
+        return {"items": history.conversations(connect(), session=request.state.session)}
 
     @app.get("/api/conversations/{thread}")
-    def conversation(thread: str) -> dict[str, Any]:
-        """One conversation's turns, oldest first, each with its stored result."""
-        return {"thread": thread, "turns": history.turns_of(connect(), thread)}
+    def conversation(request: Request, thread: str) -> dict[str, Any]:
+        """One of this browser's conversations: its turns, oldest first, with results."""
+        turns = history.turns_of(connect(), thread, session=request.state.session)
+        return {"thread": thread, "turns": turns}
 
     @app.delete("/api/conversations/{thread}")
-    def conversation_delete(thread: str) -> dict[str, int]:
-        """Delete one conversation."""
-        return {"deleted": history.delete_thread(connect(), thread)}
+    def conversation_delete(request: Request, thread: str) -> dict[str, int]:
+        """Delete one of this browser's conversations."""
+        return {"deleted": history.delete_thread(connect(), thread, session=request.state.session)}
 
     # ----- Search history -----
     @app.get("/api/history")
-    def history_list(limit: int = 50) -> dict[str, Any]:
-        """The newest searches and chat turns (web/history.py)."""
-        return {"items": history.recent(connect(), min(max(limit, 1), 200))}
+    def history_list(request: Request, limit: int = 50) -> dict[str, Any]:
+        """This browser's newest searches and chat turns (web/history.py)."""
+        rows = history.recent(connect(), min(max(limit, 1), 200), session=request.state.session)
+        return {"items": rows}
 
     @app.delete("/api/history")
-    def history_clear() -> dict[str, int]:
-        """Delete the whole history."""
-        return {"deleted": history.delete(connect())}
+    def history_clear(request: Request) -> dict[str, int]:
+        """Delete this browser's whole history."""
+        return {"deleted": history.delete(connect(), session=request.state.session)}
 
     @app.delete("/api/history/{row_id}")
-    def history_delete(row_id: int) -> dict[str, int]:
-        """Delete one entry."""
-        return {"deleted": history.delete(connect(), row_id)}
+    def history_delete(request: Request, row_id: int) -> dict[str, int]:
+        """Delete one of this browser's entries."""
+        return {"deleted": history.delete(connect(), row_id, session=request.state.session)}
 
     # ----- "Know a store we're missing?" -----
     @app.post("/api/suggest-store")
     def suggest_store(body: StoreSuggestion) -> dict[str, str]:
         """Queue a suggested domain for `higgs discover` to vet. Statuses: queued, known
-        (already in config/stores.yaml), already_queued, invalid."""
+        (already in config/stores.yaml), already_queued, invalid, limit (the day's
+        suggestions_per_day are used up: suggestions from everyone, counted since
+        midnight UTC, so a script can't fill the queue)."""
         domain = normalize_domain(body.domain)
         if domain is None:
             return {"status": "invalid"}
         if any(s.domain == domain for s in load_stores()):
             return {"status": "known", "domain": domain}
+        midnight = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+        if db.candidates_since(connect(), "web-form", midnight) >= suggestions_per_day:
+            log.info("store suggestion refused: the daily cap is reached")
+            return {"status": "limit"}
         added = db.add_candidate(connect(), domain, "web-form")
         return {"status": "queued" if added else "already_queued", "domain": domain}
 
@@ -904,13 +1012,16 @@ def agent_events(
         changed = sum(x.changed for x in step["results"])
         return [("live", {"results": rows, "changed": changed, "seconds": step["seconds"]})]
     if kind == "fallback":  # the model loop stopped; the fixed pipeline answered
-        return [("fallback", {"reason": step["reason"]})]
+        # A code, not the reason's text (which can carry an exception's message).
+        timed_out = "passed" in (step["reason"] or "")  # "the model loop passed 45 s"
+        return [("fallback", {"code": "time_limit" if timed_out else "model_error"})]
     if kind == "tool_start":
         data = {k: step[k] for k in ("n", "name", "args", "by")}
         extra = [("web_start", {})] if step["name"] == "search_web" else []
         return [("tool_start", data), *extra]
     if kind == "tool_done":
-        data = {k: step[k] for k in ("n", "name", "by", "status", "seconds", "detail")}
+        data = {k: step[k] for k in ("n", "name", "by", "status", "seconds")}
+        data["detail"] = public_detail(step["detail"])  # no error texts for the browser
         events = [("tool_done", data)]
         if step["name"] == "search_web" and step["status"] == "ok":
             cards = [
@@ -918,7 +1029,7 @@ def agent_events(
             ]
             events.append(("web", {"status": "ok", "cards": [card_json(c) for c in cards]}))
         elif step["name"] == "search_web" and step["status"] == "failed":
-            events.append(("web", {"status": "unavailable", "reason": step["detail"]["reason"]}))
+            events.append(("web", {"status": "unavailable", "code": "web_unavailable"}))
         return events
     if kind == "answer":
         found: list[Found] = step["found"]
@@ -931,6 +1042,18 @@ def agent_events(
              "refs": [f.card_id for f in found], "link": link, "pick": card},
         )]  # fmt: skip
     return []  # "model" events: timings for logs and measurements only
+
+
+# The facts of a tool call the page may see (tool_done's detail): counts, the product's
+# number, store, link, price and stock, a refusal's rule. Error and reason texts (an
+# exception's message, a host that failed) stay in the server's log.
+_PUBLIC_DETAIL = ("n", "store", "url", "price", "in_stock", "count", "shown", "good",
+                  "category_dropped", "rule")  # fmt: skip
+
+
+def public_detail(detail: dict[str, Any]) -> dict[str, Any]:
+    """A tool call's detail without its error texts (item 7 of the security review)."""
+    return {k: v for k, v in detail.items() if k in _PUBLIC_DETAIL}
 
 
 def _event(name: str, data: dict[str, Any]) -> str:

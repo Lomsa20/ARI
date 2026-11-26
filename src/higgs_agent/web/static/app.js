@@ -108,6 +108,9 @@ const TEXT = {
     },
     aiUnavailable: "The agent is unavailable. Start Ollama (ollama serve) and check that qwen3:8b is pulled.",
     aiUnavailableCloud: "The agent is unavailable right now (its AI service didn’t answer). Try again in a minute; the catalog search above still works.",
+    // The site's guards (web/guard.py): a turn over the rate limit, an input over 200 characters.
+    busy: "The agent is busy with other questions. Try again in a moment.",
+    tooLong: "That’s a bit long. Please keep it under 200 characters.",
     stopped: "Stopped: another conversation started.",
     noAnswer: "No answer: the page was closed before the agent finished.",
     loading: "Loading the conversation…", notFound: "This conversation isn’t in the history any more.",
@@ -135,6 +138,7 @@ const TEXT = {
       known: (d) => `${d} is already in our store list.`,
       already_queued: (d) => `${d} is already waiting to be checked.`,
       invalid: () => "That doesn’t look like a website address. Example: newshop.ge",
+      limit: () => "We’ve had a lot of suggestions today. Please try again tomorrow.",
       error: () => "Couldn’t send it. Is the server still running?",
     },
   },
@@ -223,6 +227,8 @@ const TEXT = {
     },
     aiUnavailable: "აგენტი მიუწვდომელია. ჩართეთ Ollama (ollama serve) და შეამოწმეთ, რომ qwen3:8b ჩამოტვირთულია.",
     aiUnavailableCloud: "აგენტი ახლა მიუწვდომელია (AI სერვისმა არ უპასუხა). სცადეთ ერთ წუთში; კატალოგში ძიება მუშაობს.",
+    busy: "აგენტი სხვა კითხვებითაა დაკავებული. სცადეთ ცოტა ხანში.",
+    tooLong: "ცოტა გრძელია. გთხოვთ, 200 სიმბოლოზე ნაკლები დაწერეთ.",
     stopped: "შეწყდა: დაიწყო სხვა საუბარი.",
     noAnswer: "პასუხი არ არის: გვერდი დაიხურა, სანამ აგენტი დაასრულებდა.",
     loading: "საუბარი იტვირთება…", notFound: "ეს საუბარი ისტორიაში აღარ არის.",
@@ -249,6 +255,7 @@ const TEXT = {
       known: (d) => `${d} უკვე ჩვენს სიაშია.`,
       already_queued: (d) => `${d} უკვე ელოდება შემოწმებას.`,
       invalid: () => "ეს ვებგვერდის მისამართს არ ჰგავს. მაგალითად: newshop.ge",
+      limit: () => "დღეს ბევრი შემოთავაზება მივიღეთ. გთხოვთ, ხვალ სცადოთ.",
       error: () => "გაგზავნა ვერ მოხერხდა. სერვერი ისევ მუშაობს?",
     },
   },
@@ -565,7 +572,7 @@ async function runSearch() {
     last = null;
     $("rows").replaceChildren(); $("more").hidden = true; $("empty").hidden = true;
     $("result-count").textContent = "";
-    showMessage(t("serverDown"), true);
+    showMessage(t(e.code === "too_long" ? "tooLong" : "serverDown"), true);
     return;
   } finally {
     if (seq === searchSeq) $("results").removeAttribute("aria-busy");
@@ -583,6 +590,11 @@ async function fetchPage(params, n) {
   const query = new URLSearchParams(params);
   if (n > 1) query.set("page", String(n));
   const response = await fetch(`/api/search?${query}`);
+  if (response.status === 400) {  // the server refuses words over 200 characters
+    const error = new Error("too long");
+    error.code = ((await response.json()) || {}).error;
+    throw error;
+  }
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   return response.json();
 }
@@ -984,6 +996,9 @@ function streamTurn(url, turn) {
     announce(d.pick ? `${d.pick.name}, ${money(d.pick.price)}, ${d.pick.store}` : plain(d.text));
     loadConversations();  // the sidebar shows the new (or updated) conversation
   });
+  // Refused by the site's guards: a friendly line in place of the answer, not an error.
+  on("busy", () => { turn.error = t("busy"); finishTurn(turn); announce(turn.error); });
+  on("too_long", () => { turn.error = t("tooLong"); finishTurn(turn); announce(turn.error); });
   on("ai_error", () => { turn.error = t(hosted() ? "aiUnavailableCloud" : "aiUnavailable"); finishTurn(turn); announce(turn.error); });
   on("done", () => { source.close(); if (chatStream === source) chatStream = null; });
   // A broken connection: stop (EventSource would reconnect and run the model again).
@@ -1494,7 +1509,7 @@ async function suggestStore(event) {
   const message = t("suggestStatus")[result.status] || t("suggestStatus").error;
   const status = $("suggest-status");
   status.textContent = message(result.domain || domain);
-  status.classList.toggle("error", result.status === "invalid" || result.status === "error");
+  status.classList.toggle("error", ["invalid", "error", "limit"].includes(result.status));
   if (result.status === "queued") $("suggest-domain").value = "";
 }
 

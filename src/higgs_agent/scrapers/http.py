@@ -11,6 +11,9 @@ Failures are sorted into what they mean for the store:
                     marked blocked and skipped from then on. Never retried, never bypassed.
   UnreachableError  TLS, DNS or connection failure: marked unreachable, retried next run.
   RobotsDisallowed  robots.txt forbids this one URL: the page is skipped.
+  HostNotAllowed    (only with `allowed_hosts`) the URL, or a redirect, leaves the
+                    approved stores: nothing is fetched there. A requests error, so every
+                    caller that skips a failed page skips this one too.
   requests errors   anything else (404, a timeout on one page): the page is skipped.
 
 During development, fetched pages are cached gzipped in data/raw/<domain>/ so parsers can
@@ -25,9 +28,10 @@ import gzip
 import hashlib
 import logging
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 import requests
 from protego import Protego
@@ -47,6 +51,13 @@ class UnreachableError(RuntimeError):
 
 class RobotsDisallowed(Exception):
     """robots.txt doesn't allow this URL for our User-Agent."""
+
+
+class HostNotAllowed(requests.RequestException):
+    """The URL (or a redirect) points outside the hosts this client may fetch."""
+
+
+MAX_REDIRECTS = 5  # with allowed_hosts, redirects are followed by hand, each one checked
 
 
 @dataclass
@@ -117,6 +128,7 @@ class PoliteClient:
         max_retries: int = MAX_RETRIES,
         session: requests.Session | None = None,
         cache_max_age_s: float | None = None,
+        allowed_hosts: Callable[[str], bool] | None = None,
     ) -> None:
         """Args:
         delay_s: minimum seconds between requests to the same host.
@@ -126,12 +138,16 @@ class PoliteClient:
         timeout: seconds before a request gives up.
         max_retries: attempts for 429/5xx/timeouts/connection errors.
         session: an existing requests.Session (tests pass a fake one).
+        allowed_hosts: when given, only hosts it accepts are fetched (the public site:
+            approved stores only), and redirects are followed one at a time, the host
+            checked again after each one (requests would follow them anywhere).
         """
         self.delay_s = delay_s
         self.cache_dir = cache_dir
         self.timeout = timeout
         self.max_retries = max_retries
         self.cache_max_age_s = cache_max_age_s
+        self.allowed_hosts = allowed_hosts
         self.session = session or requests.Session()
         self.session.headers.update({"User-Agent": user_agent(), "Accept-Language": "en,ka;q=0.8"})
         self._next_request_at: dict[str, float] = {}  # host -> earliest time for the next request
@@ -147,7 +163,7 @@ class PoliteClient:
         host = host_of(url)
         if host not in self._robots:
             parts = urlsplit(url)
-            resp = self._request(f"{parts.scheme}://{parts.netloc}/robots.txt")
+            resp = self._get(f"{parts.scheme}://{parts.netloc}/robots.txt")
             if resp.status_code == 200:
                 self._robots[host] = Protego.parse(decode_body(resp))
             elif resp.status_code >= 500:
@@ -190,7 +206,10 @@ class PoliteClient:
         for attempt in range(1, self.max_retries + 1):
             self._wait_turn(url)
             try:
-                resp = self.session.get(url, timeout=self.timeout)
+                if self.allowed_hosts is None:
+                    resp = self.session.get(url, timeout=self.timeout)
+                else:  # redirects are followed by _get, which checks each host
+                    resp = self.session.get(url, timeout=self.timeout, allow_redirects=False)
             except requests.exceptions.SSLError as e:
                 # A broken TLS certificate won't fix itself between retries.
                 raise UnreachableError(f"TLS error: {_short(e)}") from e
@@ -217,17 +236,42 @@ class PoliteClient:
         assert last_error is not None
         raise last_error
 
+    def _check_host(self, url: str) -> None:
+        """Raise HostNotAllowed when allowed_hosts is set and rejects the URL's host."""
+        if self.allowed_hosts is not None and not self.allowed_hosts(urlsplit(url).hostname or ""):
+            raise HostNotAllowed(f"not an approved store: {host_of(url)}")
+
+    def _get(self, url: str, *, robots: bool = False) -> requests.Response:
+        """_request(), with redirects checked when allowed_hosts is set: each redirect
+        target must be an approved host (and, with robots=True, allowed by its
+        robots.txt) before it is requested. At most MAX_REDIRECTS hops."""
+        self._check_host(url)
+        if self.allowed_hosts is None:
+            return self._request(url)  # requests follows redirects itself
+        for _hop in range(MAX_REDIRECTS + 1):
+            resp = self._request(url)
+            if not resp.is_redirect:  # a 3xx with a Location header
+                resp.url = url  # where the page really came from (Page.url)
+                return resp
+            url = urljoin(url, resp.headers["location"])  # a relative Location is allowed
+            self._check_host(url)  # the new host is checked before anything is sent to it
+            if robots and not self.allowed(url):
+                raise RobotsDisallowed(url)
+        raise requests.TooManyRedirects(f"more than {MAX_REDIRECTS} redirects")
+
     def fetch(self, url: str, *, use_cache: bool = True) -> Page:
         """Download a page (or read it from the cache).
 
-        Raises RobotsDisallowed if robots.txt forbids the URL, requests.HTTPError for a
-        4xx/5xx answer, plus the errors of _request(). Side effect: writes the cache.
+        Raises RobotsDisallowed if robots.txt forbids the URL, HostNotAllowed for a host
+        (or redirect) outside allowed_hosts, requests.HTTPError for a 4xx/5xx answer,
+        plus the errors of _request(). Side effect: writes the cache.
         """
+        self._check_host(url)  # before the cache and robots.txt: nothing leaves for it
         if use_cache and (cached := self._read_cache(url)):
             return cached
         if not self.allowed(url):
             raise RobotsDisallowed(url)
-        resp = self._request(url)
+        resp = self._get(url, robots=True)
         resp.raise_for_status()
         page = Page(url=resp.url, text=decode_body(resp))
         self._write_cache(url, page)

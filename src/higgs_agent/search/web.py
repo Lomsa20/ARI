@@ -6,9 +6,12 @@ Used by `higgs find` when the catalog has no good match:
      engines return Georgian sites (without it, a query like "RTX 4060" returned no .ge
      result at all in our tests).
   2. Keep only Georgian store URLs (.ge domains, plus stores listed in config/stores.yaml
-     such as veli.store), and skip stores known to block bots.
+     such as veli.store), and skip stores known to block bots. Of those, only approved
+     stores' pages are fetched (db.approved_domains: enabled in stores.yaml or approved
+     by Scout); other Georgian domains become discovery candidates, never fetched.
   3. Fetch the top WEB_SEARCH_PAGES pages with our polite HTTP client (robots.txt,
-     rate limit) and read them with the same JSON-LD extractor the scraper uses.
+     rate limit, every redirect's host checked against the approved stores) and read
+     them with the same JSON-LD extractor the scraper uses.
   4. Return them as Product objects with source="web": shown as unverified web results,
      never written to the catalog.
 
@@ -101,6 +104,8 @@ def search_web(
     timeout: float = WEB_SEARCH_TIMEOUT_S,
     search: Callable[[str, float], list[dict[str, Any]]] = _default_search,
     client_factory: Callable[[], PoliteClient] | None = None,
+    approved: set[str] | None = None,
+    new_store: Callable[[str], Any] | None = None,
 ) -> list[Product]:
     """Find products for `request` on Georgian store pages (steps in the module docstring).
 
@@ -111,6 +116,10 @@ def search_web(
         timeout: seconds to wait for the search engines.
         search: the search function; tests pass a fake one instead of ddgs.
         client_factory: builds the HTTP client; tests pass one with a fake network.
+        approved: the stores whose pages may be fetched (default db.approved_domains);
+            any other Georgian site in the results is never fetched (security review,
+            2026-11-26: a search result could point anywhere, and redirect further).
+        new_store: receives each unknown Georgian domain found (a discovery candidate).
     Returns products with source="web". Raises WebSearchUnavailable when there are none.
     Side effects: requests to search engines and to up to `pages` store pages.
     """
@@ -127,14 +136,29 @@ def search_web(
     finally:
         pool.shutdown(wait=False)  # don't block on a search thread that is still running
 
-    # Step 2: Georgian store pages only.
-    urls = georgian_store_urls(results, blocked_domains(conn))[:pages]
+    # Step 2: Georgian store pages only, and of those only approved stores' pages are
+    # fetched; the other Georgian domains are only noted as discovery candidates.
+    approved = db.approved_domains(conn) if approved is None else approved
+    urls: list[str] = []
+    for url in georgian_store_urls(results, blocked_domains(conn)):
+        if db.host_approved(host_of(url), approved):
+            urls.append(url)
+        elif new_store is not None:
+            new_store(host_of(url))
+    urls = urls[:pages]
     if not urls:
-        raise WebSearchUnavailable("no Georgian store pages in the search results")
+        raise WebSearchUnavailable("no approved store pages in the search results")
 
     # Step 3: read each page with the scraper's JSON-LD extractor. One quick attempt per
     # page (max_retries=1, 10 s timeout): this runs while a person waits for an answer.
-    client = client_factory() if client_factory else PoliteClient(max_retries=1, timeout=10)
+    # allowed_hosts: a page that redirects off the approved stores isn't followed.
+    client = (
+        client_factory()
+        if client_factory
+        else PoliteClient(
+            max_retries=1, timeout=10, allowed_hosts=lambda host: db.host_approved(host, approved)
+        )
+    )
     products: list[Product] = []
     for url in urls:
         try:

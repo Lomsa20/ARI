@@ -20,6 +20,7 @@ from test_keyword import product
 from higgs_agent.catalog import db
 from higgs_agent.scrapers.http import Page
 from higgs_agent.web.app import create_app
+from higgs_agent.web.guard import Limits
 from higgs_agent.web.timings import PickTimes
 
 webdriver = pytest.importorskip("selenium.webdriver")
@@ -75,7 +76,8 @@ def site():
 
     app = create_app(
         connect=lambda: conn,
-        web_search=lambda query, conn=None: [],
+        web_search=lambda query, conn=None, **_: [],
+        limits=Limits(turns_per_minute=1000, streams_per_visitor=10, max_agent_runs=10),
         make_llm=lambda: (
             LLM_CALLS.append(1) or ScriptedChat(say('{"product": 1, "reason": "best_match"}'))
         ),

@@ -97,10 +97,29 @@ def test_slow_search_engines_hit_the_timeout():
 
 def test_no_georgian_results_or_no_product_data_mean_unavailable():
     """Results without a Georgian store, or pages without product data, count as failure."""
-    with pytest.raises(WebSearchUnavailable, match="no Georgian store"):
+    with pytest.raises(WebSearchUnavailable, match="no approved store"):
         search_web("x", search=fake_search(RESULTS[:2]))
     only_category = [{"href": "https://adashop.ge/rtx-4060"}]
     with pytest.raises(WebSearchUnavailable, match="no product data"):
         search_web(
-            "x", search=fake_search(only_category), client_factory=lambda: fake_client(ROUTES)
-        )
+            "x", search=fake_search(only_category), client_factory=lambda: fake_client(ROUTES),
+            approved={"adashop.ge"},
+        )  # fmt: skip
+
+
+def test_only_approved_stores_are_fetched_and_the_rest_queued():
+    """Security review items 4 and 6: a Georgian site that isn't an approved store is
+    never fetched (a search result could point anywhere); it is only handed to new_store
+    as a discovery candidate. A look-alike domain doesn't count as the approved one."""
+    results = [
+        {"href": "https://unknown-shop.ge/rtx-4060"},
+        {"href": "https://evilgamers.ge/rtx-4060"},  # ends like gamers.ge, isn't it
+        {"href": "https://gamers.ge/rtx-4060"},
+    ]
+    client = fake_client(ROUTES)
+    queued = []
+    products = search_web("RTX 4060", search=fake_search(results), client_factory=lambda: client,
+                          approved={"gamers.ge"}, new_store=queued.append)  # fmt: skip
+    assert [p.store for p in products] == ["gamers.ge"]
+    assert queued == ["unknown-shop.ge", "evilgamers.ge"]
+    assert not any("unknown-shop" in u or "evilgamers" in u for u in client.session.calls)

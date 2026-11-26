@@ -45,8 +45,10 @@ class FakeSession:
         self.headers: dict[str, str] = {}
         self.calls: list[str] = []
 
-    def get(self, url: str, timeout: float | None = None):
-        """Answer like requests.Session.get, from the routes table."""
+    def get(self, url: str, timeout: float | None = None, allow_redirects: bool = True):
+        """Answer like requests.Session.get, from the routes table. Redirects are canned
+        3xx responses; allow_redirects is accepted (PoliteClient with allowed_hosts sends
+        False and follows them itself), not acted on."""
         self.calls.append(url)
         answer = self.routes.get(url, make_response(url, 404))
         if isinstance(answer, list):

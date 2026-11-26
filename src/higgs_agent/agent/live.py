@@ -22,6 +22,7 @@ from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass
 
 from higgs_agent.agent.tools import Check, read_price
+from higgs_agent.catalog import db
 from higgs_agent.catalog.models import Product
 from higgs_agent.scrapers.http import Page, PoliteClient
 
@@ -64,7 +65,8 @@ def default_fetcher(store: str) -> Callable[[str], Page]:
     with _clients_lock:
         if store not in _clients:
             _clients[store] = (
-                PoliteClient(max_retries=1, timeout=LIVE_TIMEOUT_S),
+                # Approved stores only, each redirect checked (db.approved_host).
+                PoliteClient(max_retries=1, timeout=LIVE_TIMEOUT_S, allowed_hosts=db.approved_host),
                 threading.Lock(),
             )
         client, lock = _clients[store]

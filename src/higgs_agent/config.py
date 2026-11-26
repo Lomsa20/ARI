@@ -55,6 +55,15 @@ LLM_MODEL = os.getenv("LLM_MODEL", "claude-haiku-5-5")
 # LLM_PROVIDER is set in the environment (to anything but "ollama"): then on that
 # provider, e.g. Gemini on Render (ai_pick.make_agent_llm).
 AGENT_LOCAL = os.getenv("LLM_PROVIDER", "ollama") == "ollama"
+# Time limits per provider (security review, 2026-11-26: 7 of 20 logged chat turns ended
+# in the "simple pick" because the agent loop passed its 40 s limit):
+#   - a hosted model call (Gemini): HOSTED_TIMEOUT_S per try and HOSTED_RETRIES retry, so
+#     one call can't take more than ~30 s, even with the free tier's 503s;
+#   - the agent's model loop: qwen3:8b on the laptop CPU needs 18-55 s for its 2 model
+#     calls, so 60 s; Gemini answers in a few seconds, so 45 s covers one slow retry.
+HOSTED_TIMEOUT_S = 15
+HOSTED_RETRIES = 1
+AGENT_LOOP_S = 60 if AGENT_LOCAL else 45
 # Explicit output cap. Without it, langchain-anthropic uses the model's maximum (128K tokens).
 LLM_MAX_TOKENS = 4096
 # How much Claude thinks before answering (Anthropic's output_config.effort). "low" is enough
@@ -136,8 +145,9 @@ def make_chat_model(max_tokens: int | None = None) -> BaseChatModel:
         value, HTTP 400); `effort` instead, which controls how much the model thinks;
       - google_genai (Gemini): no Anthropic parameters; temperature 0 (repeatable);
         Flash models' thinking switched off (thinking_budget=0: thinking tokens count
-        against the output cap and add seconds; Pro models can't switch it off); 2
-        retries and a 30 s timeout, so a free-tier rate limit can't hang a request;
+        against the output cap and add seconds; Pro models can't switch it off);
+        HOSTED_RETRIES retry and a HOSTED_TIMEOUT_S timeout, so a free-tier rate limit
+        can't hang a request;
       - others (ollama): temperature 0.
     max_tokens: the output cap (default LLM_MAX_TOKENS); the agent passes its own small cap.
 
@@ -156,7 +166,10 @@ def make_chat_model(max_tokens: int | None = None) -> BaseChatModel:
             effort=LLM_EFFORT,
         )
     if LLM_PROVIDER == "google_genai":
-        gemini: dict = {"temperature": 0, "max_output_tokens": cap, "max_retries": 2, "timeout": 30}
+        gemini: dict = {
+            "temperature": 0, "max_output_tokens": cap,
+            "max_retries": HOSTED_RETRIES, "timeout": HOSTED_TIMEOUT_S,
+        }  # fmt: skip
         if "flash" in LLM_MODEL:
             gemini["thinking_budget"] = 0
         # The key's one name: GOOGLE_API_KEY (.env locally, Render's environment hosted).

@@ -95,7 +95,7 @@ from higgs_agent.ai_pick import (
     supported_reasons,
 )
 from higgs_agent.catalog.models import Product
-from higgs_agent.config import AGENT_LOCAL
+from higgs_agent.config import AGENT_LOCAL, AGENT_LOOP_S
 from higgs_agent.search import budget as budget_rule
 from higgs_agent.search.keyword import parse_request
 
@@ -103,7 +103,9 @@ log = logging.getLogger(__name__)
 
 AGENT_MAX_TOKENS = 150  # per model call: a tool call with a long link is ~70 tokens
 RECURSION_LIMIT = 16  # graph steps; a question needs at most 5 agent + 3 tools + guard + answer
-LOOP_TIMEOUT_S = 40  # the model loop's time limit; past it, the fixed pipeline answers
+# The model loop's time limit, per provider (config.AGENT_LOOP_S: 60 s for qwen3:8b on the
+# CPU, 45 s for Gemini); past it, the fixed pipeline answers.
+LOOP_TIMEOUT_S = AGENT_LOOP_S
 
 # Kept short: the model reads this (and the tool descriptions) on every call, at ~35-40
 # tokens/s on the laptop CPU. Ollama caches the reading between questions, because the
@@ -537,6 +539,29 @@ def _needs_guard(state: AgentState, config: RunnableConfig) -> bool:
 # 10. LangGraph/13_memory_saver.py). In RAM, so chats end when the server restarts; the
 # search history (web/history.py) is what is kept on disk.
 MEMORY = MemorySaver()
+# Bounds on that memory (security review, 2026-11-26: on the public site anyone can start
+# conversations, and MemorySaver never forgets on its own): at most MAX_THREADS kept,
+# and one idle for THREAD_IDLE_S is dropped. A dropped chat still continues: the page's
+# server falls back to the stored turns (web/app.py memory_of).
+MAX_THREADS = 200
+THREAD_IDLE_S = 3600  # one hour
+MAX_THREAD_CHARS = 64  # a thread id's length (the page's ids are UUIDs, 36 characters)
+_LAST_USED: dict[str, float] = {}  # thread id -> when it was last used (time.monotonic)
+
+
+def touch_thread(thread: str, now: float | None = None) -> list[str]:
+    """Mark a thread as used now, then drop threads idle for THREAD_IDLE_S and, past
+    MAX_THREADS, the least recently used ones. Returns the dropped thread ids.
+    Side effect: MEMORY shrinks. (The web app refuses ids over MAX_THREAD_CHARS.)"""
+    now = time.monotonic() if now is None else now
+    _LAST_USED[thread] = now
+    dropped = [t for t, used in _LAST_USED.items() if now - used > THREAD_IDLE_S]
+    by_age = sorted((t for t in _LAST_USED if t not in dropped), key=_LAST_USED.__getitem__)
+    dropped += by_age[: max(0, len(by_age) - MAX_THREADS)]  # the oldest beyond the cap
+    for old in dropped:
+        _LAST_USED.pop(old, None)
+        MEMORY.delete_thread(old)  # the checkpoints and writes saved for that thread_id
+    return dropped
 
 
 @cache
@@ -607,6 +632,8 @@ async def run_agent(
     when `request` is the chat's merged request (agent/chat.py). Side effects: catalog
     searches, page fetches, model calls, at most one web search; the thread's memory.
     """
+    if thread is not None:
+        touch_thread(thread)  # bounded memory (MAX_THREADS, THREAD_IDLE_S)
     limit = parse_request(request).max_price
     if limit is not None and toolbox.base_filters.max_price is None:
         toolbox = replace(toolbox, base_filters=replace(toolbox.base_filters, max_price=limit))

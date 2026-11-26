@@ -13,6 +13,7 @@ from higgs_agent.catalog import db
 from higgs_agent.scrapers.http import Page
 from higgs_agent.search.web import WebSearchUnavailable
 from higgs_agent.web.app import create_app, normalize_domain
+from higgs_agent.web.guard import Limits
 from higgs_agent.web.timings import PickTimes
 
 
@@ -70,7 +71,8 @@ def client(shop, llm=None, web=None, pages=None):
 
     app = create_app(
         connect=lambda: shop,
-        web_search=web or (lambda query, conn=None: []),
+        web_search=web or (lambda query, conn=None, **_: []),
+        limits=Limits(turns_per_minute=1000, streams_per_visitor=10, max_agent_runs=10),
         make_llm=lambda: llm or ScriptedChat(say('{"product": 0, "reason": "none_fits"}')),
         vectors=None,
         fetch_page=fetch_page,
@@ -138,7 +140,7 @@ def test_stream_shows_each_step_and_the_answer(shop):
         tool_call("search_web", query="RTX 5060"), say('{"product": 1, "reason": "best_match"}')
     )
     web_calls = []
-    c = client(shop, llm=chat, web=lambda q, conn=None: web_calls.append(q) or [],
+    c = client(shop, llm=chat, web=lambda q, conn=None, **_: web_calls.append(q) or [],
                pages={cheapest: page("MSI RTX 5060", 1529)})  # fmt: skip
     stream = events(c.get("/api/stream", params={"q": "RTX 5060"}).text)
     names = [name for name, _ in stream]
@@ -168,7 +170,7 @@ def test_stream_agent_web_search_fills_the_web_section(shop):
         tool_call("search_web", query="ESP32 devkit"),
         say('{"product": 1, "reason": "best_match"}'),
     )
-    c = client(shop, llm=chat, web=lambda q, conn=None: found)
+    c = client(shop, llm=chat, web=lambda q, conn=None, **_: found)
     stream = events(c.get("/api/stream", params={"q": "ESP32 devkit"}).text)
     names = [name for name, _ in stream]
     assert names.index("web_start") < names.index("web") < names.index("ai_done")
@@ -179,17 +181,18 @@ def test_stream_agent_web_search_fills_the_web_section(shop):
 
 
 def test_stream_without_the_model_reports_it_and_uses_the_code_rule(shop):
-    """Ollama down: ai_error with a reason, then the code's own rule decides about the
-    web (only when the catalog has no good match). Never a broken page."""
+    """Ollama down: ai_error with a generic code (the details only in the server's log,
+    security review item 7), then the code's own rule decides about the web (only when
+    the catalog has no good match). Never a broken page."""
 
-    def failing(query, conn=None):
+    def failing(query, conn=None, **_):
         """Fail like ddgs when every search engine refuses."""
         raise WebSearchUnavailable("search failed: No results found.")
 
     c = client(shop, llm=FailingChat(), web=failing)
     stream = dict(events(c.get("/api/stream", params={"q": "qqqzzz"}).text))
-    assert stream["ai_error"]["reason"].startswith("AI recommendation unavailable")
-    assert stream["web"] == {"status": "unavailable", "reason": "search failed: No results found."}
+    assert stream["ai_error"] == {"code": "ai_unavailable"}
+    assert stream["web"] == {"status": "unavailable", "code": "web_unavailable"}
     stream = dict(events(c.get("/api/stream", params={"q": "RTX 5060"}).text))
     assert "ai_error" in stream and "web" not in stream
 
@@ -197,7 +200,7 @@ def test_stream_without_the_model_reports_it_and_uses_the_code_rule(shop):
 def test_stream_with_the_ai_off_uses_the_code_rule(shop):
     """ai=false: no agent; web results only because the catalog has no good match."""
     found = [product("ESP32 DevKit", 25.0, store="edisonstore.ge", source="web")]
-    c = client(shop, web=lambda q, conn=None: found)
+    c = client(shop, web=lambda q, conn=None, **_: found)
     stream = events(c.get("/api/stream", params={"q": "ESP32 devkit", "ai": "false"}).text)
     assert [name for name, _ in stream] == ["web_start", "web", "done"]
 

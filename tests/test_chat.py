@@ -14,6 +14,7 @@ from test_agent import ScriptedChat, answer_json, gpus, page, run, tool_call, to
 from higgs_agent.agent.chat import Memory, merge_request, thread_memory
 from higgs_agent.web import history
 from higgs_agent.web.app import create_app
+from higgs_agent.web.guard import Limits
 from higgs_agent.web.timings import PickTimes
 
 
@@ -108,7 +109,8 @@ def app_client(catalog, gpus):  # noqa: F811
 
     app = create_app(
         connect=lambda: catalog,
-        web_search=lambda q, conn=None: [],
+        web_search=lambda q, conn=None, **_: [],
+        limits=Limits(turns_per_minute=1000, streams_per_visitor=10, max_agent_runs=10),
         make_llm=lambda: ScriptedChat(answer_json(1)),
         vectors=None,
         pick_times=PickTimes(path=None),
@@ -276,8 +278,9 @@ def test_conversations_keep_each_turn_and_continue_after_a_restart(app_client, c
     # After a restart the agent's memory (RAM) is empty: a thread known only from its
     # stored turns carries on from its last request and pick ("cheaper" = under 1,649).
     other = f"t-{uuid.uuid4().hex}"
+    session = app_client.cookies.get("higgs_session")  # this browser's guest session
     row = history.add(catalog, "RTX 5060 under 2000 GEL", "q=x", kind="chat", thread=other,
-                      message="RTX 5060 under 2000 GEL")  # fmt: skip
+                      message="RTX 5060 under 2000 GEL", session=session)  # fmt: skip
     history.set_result(catalog, row, "[1] …", {"pick": {"price": 1649.0}})
     turn = events(
         app_client.get("/api/chat", params={"thread": other, "message": "anything cheaper?"}).text

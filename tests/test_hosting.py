@@ -63,6 +63,8 @@ def test_gemini_gets_no_anthropic_parameters_and_an_output_cap(monkeypatch):
     assert kwargs["max_output_tokens"] == 150 and kwargs["temperature"] == 0
     assert kwargs["thinking_budget"] == 0 and "effort" not in kwargs and "max_tokens" not in kwargs
     assert kwargs["google_api_key"] == "test-key"  # GOOGLE_API_KEY, never GEMINI_API_KEY
+    # Provider-specific limits: Gemini gets 1 retry and a 15 s timeout per try.
+    assert kwargs["max_retries"] == 1 and kwargs["timeout"] == 15
     monkeypatch.setattr(config, "LLM_PROVIDER", "anthropic")
     monkeypatch.setattr(config, "LLM_MODEL", "claude-haiku-5-5")
     config.make_chat_model()
