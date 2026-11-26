@@ -31,7 +31,9 @@ os.environ.setdefault("LANGSMITH_TRACING", "false")
 
 # ===== Paths =====
 ROOT = Path(__file__).resolve().parents[2]  # src/higgs_agent/config.py -> repo root
-DATA_DIR = ROOT / "data"  # gitignored
+# HIGGS_DATA_DIR moves the data folder (catalog, caches, thumbnails); unset = data/ in the
+# repo. Used to try the hosted setup (Render) on a copy without touching data/.
+DATA_DIR = Path(os.getenv("HIGGS_DATA_DIR") or ROOT / "data")  # gitignored
 DB_PATH = DATA_DIR / "catalog.db"  # SQLite catalog (catalog/db.py)
 RAW_DIR = DATA_DIR / "raw"  # cached pages: data/raw/<domain>/<hash>.html.gz
 LOG_DIR = DATA_DIR / "logs"
@@ -42,10 +44,17 @@ SYNONYMS_FILE = ROOT / "config" / "synonyms.yaml"  # Georgian <-> English search
 CHROMA_DIR = DATA_DIR / "chroma"  # vector index (search/vectors.py), built by `higgs index`
 
 # ===== LLM =====
-# One-line switch: ("anthropic", "claude-sonnet-5-5") if recommendations need a stronger
-# model, or ("ollama", "qwen3:8b") to run locally.
-LLM_PROVIDER = "anthropic"
-LLM_MODEL = "claude-haiku-5-5"
+# The cloud model (the scraper's LLM fallback and classification; the agent when hosted).
+# From the environment, so the hosted copy switches without a code change: on Render
+# LLM_PROVIDER=google_genai, LLM_MODEL=gemini-2.5-flash and GOOGLE_API_KEY (passed to the
+# Gemini client by make_chat_model; the same name in .env, .env.example and on Render). Unset, as locally: Claude Haiku, as before. One-line switches:
+# ("anthropic", "claude-sonnet-5-5") for a stronger model, ("ollama", "qwen3:8b") local.
+LLM_PROVIDER = os.getenv("LLM_PROVIDER", "anthropic")
+LLM_MODEL = os.getenv("LLM_MODEL", "claude-haiku-5-5")
+# The agent (web page, `ask`, `chat`, `find --ai`) runs on the local Ollama model unless
+# LLM_PROVIDER is set in the environment (to anything but "ollama"): then on that
+# provider, e.g. Gemini on Render (ai_pick.make_agent_llm).
+AGENT_LOCAL = os.getenv("LLM_PROVIDER", "ollama") == "ollama"
 # Explicit output cap. Without it, langchain-anthropic uses the model's maximum (128K tokens).
 LLM_MAX_TOKENS = 4096
 # How much Claude thinks before answering (Anthropic's output_config.effort). "low" is enough
@@ -73,7 +82,9 @@ WEB_SEARCH_PAGES = 3  # Georgian store pages fetched from the top search results
 # Local model for `higgs find --ai` (runs in Ollama; `ollama pull qwen3:8b` once).
 # ===== Search (search/hybrid.py) =====
 EMBED_MODEL = "nomic-embed-text"  # Ollama embedding model; ~20 products/s on a laptop CPU
-SEMANTIC_SEARCH_ENABLED = True  # False = keyword search only (no Ollama needed)
+# SEMANTIC_SEARCH=0 turns the meaning-based list off: keyword and substring search only,
+# no Ollama, and chromadb / langchain_ollama are never imported (RAM on Render). Default on.
+SEMANTIC_SEARCH_ENABLED = os.getenv("SEMANTIC_SEARCH", "1") == "1"
 RRF_K = 60  # reciprocal rank fusion constant (the usual value from the RRF paper)
 # Seconds a search waits for the request's embedding. Ollama answers in ~0.03 s when idle,
 # but queues the request behind a running `higgs index` or `classify --local`; the search
@@ -116,13 +127,19 @@ def user_agent() -> str:
     return "higgs-agent/0.1 (student project)"
 
 
-def make_chat_model() -> BaseChatModel:
-    """Build the chat model named in this file with LangChain's init_chat_model.
+def make_chat_model(max_tokens: int | None = None) -> BaseChatModel:
+    """Build the chat model named in this file (LLM_PROVIDER, LLM_MODEL) with LangChain's
+    init_chat_model, as in the course examples.
 
-    Same constructor as the course examples (init_chat_model), with two Claude-specific
-    differences:
-      - no `temperature`: Claude Haiku 5.5 rejects any non-default sampling value (HTTP 400);
-      - `effort` instead, which controls how much the model thinks.
+    Per provider:
+      - anthropic: no `temperature` (Claude Haiku 5.5 rejects any non-default sampling
+        value, HTTP 400); `effort` instead, which controls how much the model thinks;
+      - google_genai (Gemini): no Anthropic parameters; temperature 0 (repeatable);
+        Flash models' thinking switched off (thinking_budget=0: thinking tokens count
+        against the output cap and add seconds; Pro models can't switch it off); 2
+        retries and a 30 s timeout, so a free-tier rate limit can't hang a request;
+      - others (ollama): temperature 0.
+    max_tokens: the output cap (default LLM_MAX_TOKENS); the agent passes its own small cap.
 
     Returns a LangChain chat model. Callers use `.with_structured_output(...)` on it.
     Nothing is sent over the network until the model is invoked.
@@ -130,13 +147,23 @@ def make_chat_model() -> BaseChatModel:
     # Imported here so scraping without the LLM fallback doesn't load LangChain at all.
     from langchain.chat_models import init_chat_model
 
+    cap = max_tokens or LLM_MAX_TOKENS  # an explicit output cap for every provider
     if LLM_PROVIDER == "anthropic":
         return init_chat_model(
             LLM_MODEL,
             model_provider="anthropic",
-            max_tokens=LLM_MAX_TOKENS,
+            max_tokens=cap,
             effort=LLM_EFFORT,
         )
+    if LLM_PROVIDER == "google_genai":
+        gemini: dict = {"temperature": 0, "max_output_tokens": cap, "max_retries": 2, "timeout": 30}
+        if "flash" in LLM_MODEL:
+            gemini["thinking_budget"] = 0
+        # The key's one name: GOOGLE_API_KEY (.env locally, Render's environment hosted).
+        # Passed explicitly, so the client's other name (GEMINI_API_KEY) is never used.
+        if os.getenv("GOOGLE_API_KEY"):
+            gemini["google_api_key"] = os.environ["GOOGLE_API_KEY"]
+        return init_chat_model(LLM_MODEL, model_provider="google_genai", **gemini)
     # Local models (Ollama) accept temperature, so pin it to 0 for repeatable output.
     return init_chat_model(LLM_MODEL, model_provider=LLM_PROVIDER, temperature=0)
 

@@ -34,6 +34,13 @@ def test_follow_ups_refine_the_last_request(message, expected):
     assert merge_request(Memory("RTX 5060 under 2000 GEL", 1649.0), message) == expected
 
 
+def test_cheaper_without_a_known_price_keeps_the_budget():
+    """ "anything cheaper?" after an answer that failed (no pick, no price): the old
+    budget stays instead of being dropped (found in the Render simulation, 2026-11-26)."""
+    memory = Memory("arduino uno under 50 lari", None)
+    assert merge_request(memory, "anything cheaper?") == "arduino uno under 50 lari"
+
+
 def test_the_first_message_is_the_request():
     """A new conversation: the message (without filler words) is the request."""
     assert merge_request(Memory(), "show me RTX 5060") == "RTX 5060"
@@ -164,7 +171,7 @@ def test_cli_chat_keeps_the_conversation(catalog, gpus, monkeypatch):  # noqa: F
     from higgs_agent.agent.tools import Check
 
     monkeypatch.setattr(
-        cli, "make_local_llm", lambda **_: ScriptedChat(answer_json(1), answer_json(1))
+        cli, "make_agent_llm", lambda **_: ScriptedChat(answer_json(1), answer_json(1))
     )
     monkeypatch.setattr(tools, "default_toolbox", lambda **_: toolbox(catalog))
     monkeypatch.setattr(live, "read_price", lambda fetch, url: Check(None, None, "not in tests"))

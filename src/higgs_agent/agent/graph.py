@@ -95,6 +95,7 @@ from higgs_agent.ai_pick import (
     supported_reasons,
 )
 from higgs_agent.catalog.models import Product
+from higgs_agent.config import AGENT_LOCAL
 from higgs_agent.search import budget as budget_rule
 from higgs_agent.search.keyword import parse_request
 
@@ -246,9 +247,16 @@ async def agent(state: AgentState, config: RunnableConfig) -> dict[str, Any]:
     effects: one model call; a "model" event with its time and token counts.
     """
     llm: BaseChatModel = config["configurable"]["llm"]
-    model = llm.bind_tools(TOOL_SCHEMAS)  # the tool schemas go into the prompt
     forced = state["calls"] >= MAX_TOOL_CALLS
-    if forced:
+    if forced and not AGENT_LOCAL:
+        # Hosted model (Gemini), no calls left: the tools stay declared (the history has
+        # tool calls, which Gemini expects to match declared tools) but tool_choice="none"
+        # forbids new ones, so it can only answer; the prompt asks for the JSON. Ollama's
+        # `format` (below) is Ollama's own argument, which other providers reject.
+        model = llm.bind_tools(TOOL_SCHEMAS, tool_choice="none")
+    else:
+        model = llm.bind_tools(TOOL_SCHEMAS)  # the tool schemas go into the prompt
+    if forced and AGENT_LOCAL:
         # No calls left: only the JSON answer. Ollama's `format` makes the model's output
         # follow the Pick schema. The tools stay bound, so the prompt starts exactly as
         # before and Ollama reuses its cache of it (4.8 s in a probe, 2026-11-23).
@@ -438,9 +446,24 @@ def _choice(state: AgentState) -> tuple[int | None, Reason | None]:
 _JSON_OBJECT = re.compile(r"\{.*\}", re.DOTALL)  # the first "{" to the last "}"
 
 
+def message_text(content: Any) -> str:
+    """A reply's text: Ollama sends a string; Gemini (langchain-google-genai) may send a
+    list of content parts ({"type": "text", "text": ...} or plain strings)."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(
+            part if isinstance(part, str) else str(part.get("text", ""))
+            for part in content
+            if isinstance(part, str)
+            or (isinstance(part, dict) and part.get("type", "text") == "text")
+        )
+    return ""
+
+
 def parse_pick(content: Any) -> Pick | None:
     """The model's JSON answer as a Pick; None if there is none or it doesn't fit."""
-    match = _JSON_OBJECT.search(strip_think(content if isinstance(content, str) else ""))
+    match = _JSON_OBJECT.search(strip_think(message_text(content)))
     if not match:
         return None
     try:
@@ -703,6 +726,14 @@ async def run_agent(
         if picked is not None and picked.index is not None:
             answer_ = Answer(picked.text, picked.reason, picked.index, products[picked.index],
                              products[picked.index].url in by_url)  # fmt: skip
+        elif picked is None and found and found[0].good:
+            # The model failed too (Gemini busy with a 503, Ollama gone mid-run): code picks
+            # the best-ranked real match with the strongest reason it can prove, instead of
+            # claiming that nothing fits (seen in the Render simulation, 2026-11-26).
+            stores = [f.stores for f in found]
+            reason = proven_reason(0, request, products, stores, cheapest_ok=True)
+            text = format_pick(request, reason, 1, products[0], found[0].stores)
+            answer_ = Answer(text, reason, 0, products[0], products[0].url in by_url)
         else:
             text = picked.text if picked else TEMPLATES[language_of(request)]["none_fits"]
             answer_ = Answer(text, picked.reason if picked else "none_fits", None, None, False)

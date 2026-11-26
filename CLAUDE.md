@@ -353,9 +353,31 @@ A second agent that grows the catalog: discover -> qualify -> learn (a recipe pe
 - `Field(description=...)` texts are sent to the model and act as instructions.
 - Never end a message list with an AI message: prefill is rejected (400).
 
+## Hosting on Render (prepared 2026-11-26; not yet deployed)
+
+- **Environment switches** (unset = local behavior, unchanged):
+  - `LLM_PROVIDER` / `LLM_MODEL`: hosted, `google_genai` / `gemini-2.5-flash` with `GOOGLE_API_KEY`; the agent then uses that model (`ai_pick.make_agent_llm`, `config.AGENT_LOCAL`).
+  - `SEMANTIC_SEARCH=0`: keyword and substring search only; chromadb and langchain_ollama are never imported.
+  - `HIGGS_DATA_DIR`: moves data/ (for a local simulation).
+  - `OLLAMA_HOST` (already read).
+- **Start:** `uvicorn higgs_agent.web.app:create_app --factory --host 0.0.0.0 --port $PORT`.
+- **The page:** `/api/meta` has `local`; when it's false the page says "· cloud" and gives a cloud-specific "unavailable" message.
+- **Pictures:** `web/app.picture()`: the local thumbnail, else the store's image URL (good images only), else the icon.
+- **Key:** `GOOGLE_API_KEY` is the one name (code, `.env`, Render); `make_chat_model` passes it explicitly, so the client's other name, `GEMINI_API_KEY`, is never used.
+- **Seed** (the user's option a): `seed/catalog.db.gz`, written by `higgs seed` (`seed.py`).
+  - Contents: a VACUUM INTO snapshot, WAL included, read-only on data/; search_history and llm_cache emptied in the copy; VACUUM, quick_check, gzip -9; refused over 90 MB.
+  - Size (2026-11-26): 37.2 MB, 156.8 MB unpacked, 43,114 products.
+  - Render's build unpacks it with `gunzip -c` in about 1 s.
+- **Models (2026-11-26):** `gemini-2.5-flash` and `gemini-2.5-flash-lite` answer 404, "no longer available to new users"; Google points to `gemini-3.8-flash`. All 3.x Flash models answered 503 "high demand" that afternoon.
+- **Simulation (2026-11-26):** the build steps take ~5 s.
+  - Worked: the page, manual search (44 cards for "arduino uno", 1.7-2 s), pictures from the store URLs, and clean AI errors or fallback within 16-50 s, with no Ollama contact.
+  - Peak RSS 155 MB, with no chromadb, onnxruntime or hnswlib loaded.
+  - **Not yet verified:** Gemini's real answers (the 503s above). The user's `.env` had the key as GEMINI_API_KEY, to be renamed.
+- **Tests:** `tests/test_hosting.py`.
+
 ## Dependencies
 
-langchain, langchain-anthropic, langchain-ollama, requests, lxml, pyyaml, pydantic, python-dotenv, ddgs (web search, no API key; replaces Tavily), rapidfuzz (typos), chromadb (vectors; used directly, without langchain-chroma), fastapi + uvicorn (web page), langgraph (the agent, since 2026-11-23); dev: pytest, ruff. Beyond the spec's list:
+langchain, langchain-anthropic, langchain-ollama, requests, lxml, pyyaml, pydantic, python-dotenv, ddgs (web search, no API key; replaces Tavily), rapidfuzz (typos), chromadb (vectors; used directly, without langchain-chroma), fastapi + uvicorn (web page), langgraph (the agent, since 2026-11-23), langchain-google-genai (the hosted agent on Render, 2026-11-26); dev: pytest, ruff. Beyond the spec's list:
 
 - **protego** (robots.txt): Python's `urllib.robotparser` ignores Google-style wildcards, so it would allow URLs that pcshop.ge forbids with `Disallow: /*?`.
 - **typer** (CLI): readable commands and `--help` with little code; it was already in use and works.

@@ -72,6 +72,7 @@ const TEXT = {
     send: "Send", disclaimer: "The agent can be wrong. Prices are checked live on store pages when possible.",
     today: "Today", yesterday: "Yesterday", earlier: "Earlier",
     model: (m) => `${m.replace(/:.*/, "")} · local`,
+    modelCloud: (m) => `${m} · cloud`,  // hosted (Render): the LLM_PROVIDER model
     then: (x) => `, then ${x}`,
     kindOne: { "computers/laptop": "laptop", "computers/desktop": "PC", "computers/mini_pc": "mini PC" },
     kindMany: { "computers/laptop": "laptops", "computers/desktop": "PCs", "computers/mini_pc": "mini PCs" },
@@ -81,6 +82,7 @@ const TEXT = {
       noExact: "no exact match", widened: "widened the search", fallback: "simple pick",
     },
     working: (s, usual) => `Working… ${s} s · usually about ${usual} s on this computer`,
+    workingCloud: (s, usual) => `Working… ${s} s · usually about ${usual} s`,
     searchingFor: "Searching for", theBudget: "the budget", and: " and ",
     carried: (list) => `${list} carried over from your last message. Remove one to drop it.`,
     removeChip: (x) => `Remove ${x}`, without: (x) => `Without ${x}`,
@@ -105,6 +107,7 @@ const TEXT = {
       chip_ok: (chip) => `${chip} is fine`,
     },
     aiUnavailable: "The agent is unavailable. Start Ollama (ollama serve) and check that qwen3:8b is pulled.",
+    aiUnavailableCloud: "The agent is unavailable right now (its AI service didn’t answer). Try again in a minute; the catalog search above still works.",
     stopped: "Stopped: another conversation started.",
     noAnswer: "No answer: the page was closed before the agent finished.",
     loading: "Loading the conversation…", notFound: "This conversation isn’t in the history any more.",
@@ -183,6 +186,7 @@ const TEXT = {
     send: "გაგზავნა", disclaimer: "აგენტი შეიძლება შეცდეს. ფასები, სადაც შესაძლებელია, პირდაპირ მაღაზიის გვერდზე მოწმდება.",
     today: "დღეს", yesterday: "გუშინ", earlier: "უფრო ადრე",
     model: (m) => `${m.replace(/:.*/, "")} · ლოკალური`,
+    modelCloud: (m) => `${m} · ღრუბელში`,
     then: (x) => `, შემდეგ ${x}`,
     kindOne: { "computers/laptop": "ლეპტოპი", "computers/desktop": "კომპიუტერი", "computers/mini_pc": "მინი კომპიუტერი" },
     kindMany: { "computers/laptop": "ლეპტოპები", "computers/desktop": "კომპიუტერები", "computers/mini_pc": "მინი კომპიუტერები" },
@@ -193,6 +197,7 @@ const TEXT = {
       fallback: "მარტივი არჩევანი",
     },
     working: (s, usual) => `მუშაობს… ${s} წმ · ამ კომპიუტერზე ჩვეულებრივ დაახლოებით ${usual} წმ`,
+    workingCloud: (s, usual) => `მუშაობს… ${s} წმ · ჩვეულებრივ დაახლოებით ${usual} წმ`,
     searchingFor: "ვეძებ", theBudget: "ბიუჯეტი", and: " და ",
     carried: (list) => `${list} წინა შეტყობინებიდან გადმოვიდა. წაშალეთ, თუ აღარ გჭირდებათ.`,
     removeChip: (x) => `${x}-ის წაშლა`, without: (x) => `${x}-ის გარეშე`,
@@ -217,6 +222,7 @@ const TEXT = {
       chip_ok: (chip) => `${chip}-იც კარგია`,
     },
     aiUnavailable: "აგენტი მიუწვდომელია. ჩართეთ Ollama (ollama serve) და შეამოწმეთ, რომ qwen3:8b ჩამოტვირთულია.",
+    aiUnavailableCloud: "აგენტი ახლა მიუწვდომელია (AI სერვისმა არ უპასუხა). სცადეთ ერთ წუთში; კატალოგში ძიება მუშაობს.",
     stopped: "შეწყდა: დაიწყო სხვა საუბარი.",
     noAnswer: "პასუხი არ არის: გვერდი დაიხურა, სანამ აგენტი დაასრულებდა.",
     loading: "საუბარი იტვირთება…", notFound: "ეს საუბარი ისტორიაში აღარ არის.",
@@ -336,6 +342,9 @@ const $ = (id) => document.getElementById(id);
 const t = (key) => TEXT[lang][key];
 const locale = () => (lang === "ka" ? "ka-GE" : "en-GB");
 const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+// The agent's model runs in the cloud (Render: /api/meta says local: false), not in the
+// laptop's Ollama: the page then doesn't say "local", "on this computer" or "start Ollama".
+const hosted = () => !!meta && meta.local === false;
 const phone = window.matchMedia("(max-width: 639.98px)");  // the CSS's phone breakpoint
 
 // ===== Small helpers =====
@@ -481,7 +490,7 @@ function setLanguage(next, remember = false) {
   composerPlaceholder();
   updateSortOptions();
   renderHomeChips();
-  if (meta) { renderFilters(); $("model-name").textContent = t("model")(meta.model); }
+  if (meta) { renderFilters(); $("model-name").textContent = t(hosted() ? "modelCloud" : "model")(meta.model); }
   if (last) renderResults();
   renderChatAll();
   if (!$("history-drawer").hidden) renderDrawer();
@@ -975,14 +984,14 @@ function streamTurn(url, turn) {
     announce(d.pick ? `${d.pick.name}, ${money(d.pick.price)}, ${d.pick.store}` : plain(d.text));
     loadConversations();  // the sidebar shows the new (or updated) conversation
   });
-  on("ai_error", () => { turn.error = t("aiUnavailable"); finishTurn(turn); announce(turn.error); });
+  on("ai_error", () => { turn.error = t(hosted() ? "aiUnavailableCloud" : "aiUnavailable"); finishTurn(turn); announce(turn.error); });
   on("done", () => { source.close(); if (chatStream === source) chatStream = null; });
   // A broken connection: stop (EventSource would reconnect and run the model again).
   source.onerror = () => {
     source.close();
     if (chatStream !== source) return;
     chatStream = null;
-    if (turn.running) { turn.error = t("aiUnavailable"); finishTurn(turn); updateTurn(turn); }
+    if (turn.running) { turn.error = t(hosted() ? "aiUnavailableCloud" : "aiUnavailable"); finishTurn(turn); updateTurn(turn); }
   };
 }
 
@@ -1007,7 +1016,7 @@ function stopTurn() {
 /** "Working… 12 s · usually about 35 s" (the median of the last answers: web/timings.py). */
 function workingText(turn) {
   const usual = (meta && meta.ai_seconds) || 35;
-  return t("working")(Math.round((Date.now() - turn.started) / 1000), usual);
+  return t(hosted() ? "workingCloud" : "working")(Math.round((Date.now() - turn.started) / 1000), usual);
 }
 
 /** Everything of the chat screen: title, turns, sidebar, model name, links. */

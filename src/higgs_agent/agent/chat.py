@@ -98,8 +98,10 @@ def merge_request(memory: Memory, message: str) -> str:
     cheaper = bool(_CHEAPER.search(message))
     rest = _CHEAPER.sub(" ", message)
     new_budget = parse_budget(rest)
-    # The old budget phrase goes when the message brings a new limit (or "cheaper").
-    if cheaper or new_budget.amount is not None:
+    # The old budget phrase goes when the message brings a new limit, or "cheaper" with a
+    # known pick price (replaced below by "under <price - 1>"). Without a price (the last
+    # answer failed) the old budget stays: "cheaper?" must never drop it.
+    if (cheaper and memory.price) or new_budget.amount is not None:
         old = parse_budget(base)
         if old.span:
             base = base[: old.span[0]] + " " + base[old.span[1] :]

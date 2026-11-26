@@ -43,11 +43,15 @@ from higgs_agent.catalog.normalize import (
     query_part_numbers,
 )
 from higgs_agent.config import (
+    AGENT_LOCAL,
     AI_MAX_TOKENS,
     AI_PRODUCTS,
+    LLM_MODEL,
+    LLM_PROVIDER,
     LOCAL_LLM_KEEP_ALIVE,
     LOCAL_LLM_MODEL,
     OLLAMA_URL,
+    make_chat_model,
 )
 
 log = logging.getLogger(__name__)
@@ -79,6 +83,24 @@ def make_local_llm(
         keep_alive=LOCAL_LLM_KEEP_ALIVE,
         **({"num_ctx": num_ctx} if num_ctx else {}),
     )
+
+
+def make_agent_llm(num_predict: int = AI_MAX_TOKENS) -> BaseChatModel:
+    """The model the agent answers with (the web page, `ask`, `chat`, `find --ai`).
+
+    Locally (LLM_PROVIDER not set in the environment, or "ollama"): qwen3:8b in Ollama,
+    exactly as before (make_local_llm). Hosted (Render: LLM_PROVIDER=google_genai): the
+    configured provider through make_chat_model, with the same output cap; nothing then
+    talks to Ollama. Nothing is sent until the model is invoked.
+    """
+    if AGENT_LOCAL:
+        return make_local_llm(num_predict=num_predict)
+    return make_chat_model(max_tokens=num_predict)
+
+
+def agent_model_name() -> str:
+    """The agent model's name, as the web page shows it ("qwen3:8b", "gemini-2.5-flash")."""
+    return LOCAL_LLM_MODEL if AGENT_LOCAL else LLM_MODEL
 
 
 def language_of(request: str) -> Literal["ka", "en"]:
@@ -390,10 +412,19 @@ def strip_think(text: str) -> str:
 
 
 def ai_unavailable(error: Exception) -> str:
-    """The message shown when the local model can't answer (Ollama down, model missing)."""
+    """The message shown when the agent's model can't answer: locally, Ollama down or the
+    model missing; hosted, the provider refused (a missing or wrong key, the free quota
+    used up, a timeout). Never includes the key: the error text is cut to 120 characters
+    and API errors don't echo keys."""
+    reason = f"{type(error).__name__}: {str(error)[:120]}"
+    if AGENT_LOCAL:
+        return (
+            f"AI recommendation unavailable ({reason}). "
+            f"Is Ollama running, and is the model pulled (ollama pull {LOCAL_LLM_MODEL})?"
+        )
     return (
-        f"AI recommendation unavailable ({type(error).__name__}: {str(error)[:120]}). "
-        f"Is Ollama running, and is the model pulled (ollama pull {LOCAL_LLM_MODEL})?"
+        f"AI recommendation unavailable ({reason}). The {LLM_PROVIDER} model ({LLM_MODEL}) "
+        "didn't answer: check its API key and free quota, or try again in a minute."
     )
 
 
@@ -405,12 +436,12 @@ def ai_recommendation(
 
     The products are numbered as in the table. Returns the sentence, the free-text
     answer, or a message saying why the AI is unavailable (Ollama not running, model not
-    pulled). Side effects: one or two requests to the local Ollama server.
+    pulled, or the hosted provider refused). Side effects: one or two model requests.
     """
     if not products:
         return "AI recommendation skipped: there are no products to recommend."
     try:
-        llm = llm or make_local_llm()
+        llm = llm or make_agent_llm()
         if picked := structured_pick(llm, request, products):
             return picked.text
         answer = llm.invoke(ai_messages(request, products))

@@ -3,7 +3,6 @@ largest image per card. Images are made in memory; no network; files go to tmp_p
 
 import io
 
-import pytest
 import requests
 from PIL import Image
 from test_keyword import product
@@ -116,15 +115,22 @@ def test_a_card_shows_its_largest_image(catalog, tmp_path):
     ]
 
 
-@pytest.mark.parametrize("width", [1])
-def test_card_json_points_at_local_thumbnails(width):
-    """The page gets /thumbs/... paths for both sizes, never the store's URL."""
+def test_card_json_uses_local_thumbnails_else_the_stores_image(tmp_path, monkeypatch):
+    """With the thumbnail on disk the page gets /thumbs/... paths for both sizes (as on
+    the laptop); without it (Render: no data/thumbs) the store's own image URL; with no
+    image, None (the category icon)."""
     from higgs_agent.catalog.grouping import Card
-    from higgs_agent.web.app import card_json
+    from higgs_agent.catalog.images import thumb_url
+    from higgs_agent.web import app
 
+    monkeypatch.setattr(app, "THUMBS_DIR", tmp_path)
     p = product("X", 1.0)
-    data = card_json(Card(id="g-x", product=p, offers=[p]), "https://a.ge/1.png")
-    assert data["thumb"]["small"].startswith("/thumbs/") and data["thumb"]["small"].endswith(
-        "-160.webp"
-    )
-    assert card_json(Card(id="g-x", product=p, offers=[p]))["thumb"] is None
+    card = Card(id="g-x", product=p, offers=[p])
+    url = "https://a.ge/1.png"
+    assert app.card_json(card, url)["thumb"] == {"small": url, "large": url}
+    small = tmp_path / thumb_url(url, 160).removeprefix("/thumbs/")
+    small.parent.mkdir(parents=True)
+    small.write_bytes(b"webp")
+    thumb = app.card_json(card, url)["thumb"]
+    assert thumb["small"].startswith("/thumbs/") and thumb["small"].endswith("-160.webp")
+    assert app.card_json(card)["thumb"] is None

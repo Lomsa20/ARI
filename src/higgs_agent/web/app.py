@@ -55,7 +55,7 @@ from higgs_agent.agent.clarify import clarify
 from higgs_agent.agent.graph import AGENT_MAX_TOKENS, Answer, run_agent
 from higgs_agent.agent.live import Live, check_live
 from higgs_agent.agent.tools import CHECK_TIMEOUT_S, Found, Toolbox
-from higgs_agent.ai_pick import ai_unavailable, make_local_llm
+from higgs_agent.ai_pick import agent_model_name, ai_unavailable, make_agent_llm
 from higgs_agent.catalog import db
 from higgs_agent.catalog.categories import OUT_OF_SCOPE_CATEGORY, TAXONOMY
 from higgs_agent.catalog.grouping import MATCH_KEY_SQL, Card, group_products
@@ -63,9 +63,11 @@ from higgs_agent.catalog.images import THUMBS_DIR, best_images, thumb_url
 from higgs_agent.catalog.models import Product
 from higgs_agent.catalog.normalize import display_name
 from higgs_agent.config import (
+    AGENT_LOCAL,
     LOCAL_LLM_KEEP_ALIVE,
     LOCAL_LLM_MODEL,
     OLLAMA_URL,
+    SEMANTIC_SEARCH_ENABLED,
     WEB_SEARCH_ENABLED,
     load_stores,
 )
@@ -226,6 +228,27 @@ def offer_json(product: Product) -> dict[str, Any]:
     }
 
 
+def picture(image: str | None) -> dict[str, str] | None:
+    """A card's picture URLs ({small, large}) for an image `best_images` chose (one the
+    thumbnail table marks good: not a placeholder, not failed), or None (the category
+    icon).
+
+    The local thumbnails (160 and 320 px, served from /thumbs) when `higgs thumbs` made
+    them, as on the laptop; otherwise the store's own image URL: Render has no
+    data/thumbs (gitignored, 371 MB). The page swaps any picture that fails to load (a
+    store refusing hotlinks) for the category icon (app.js renderThumb), so none shows
+    broken.
+    """
+    if not image:
+        return None
+    small = thumb_url(image, 160)
+    if (THUMBS_DIR / small.removeprefix("/thumbs/")).exists():
+        return {"small": small, "large": thumb_url(image, 320)}
+    if image.startswith(("https://", "http://")):
+        return {"small": image, "large": image}
+    return None
+
+
 def card_json(card: Card, image: str | None = None) -> dict[str, Any]:
     """One result card. `cheapest` is the store row to highlight (None if no prices).
 
@@ -233,7 +256,7 @@ def card_json(card: Card, image: str | None = None) -> dict[str, Any]:
     catalog/images.best_images); the page gets its local thumbnails, or none.
     """
     best = card.best
-    thumb = {"small": thumb_url(image, 160), "large": thumb_url(image, 320)} if image else None
+    thumb = picture(image)
     return {
         "id": card.id,
         "name": display_name(card.product.name),
@@ -244,7 +267,7 @@ def card_json(card: Card, image: str | None = None) -> dict[str, Any]:
         # "A2") mean nothing to a buyer.
         "part_numbers": [c for c in card.product.part_numbers if _MODEL_CODE.match(c)][:3],
         "image": card.product.image_url,
-        "thumb": thumb,  # local WebP thumbnails (160 and 320 px) or None: category icon
+        "thumb": thumb,  # thumbnails, else the store's image URL, or None: category icon
         "offers": [offer_json(o) for o in card.offers],
         "cheapest": best.url if best.price_gel is not None else None,
         "min_price": best.price_gel,
@@ -281,7 +304,8 @@ def create_app(
     *,
     connect: Callable[[], sqlite3.Connection] = db.connect,
     web_search: Callable[..., list[Product]] = search_web,
-    make_llm: Callable[[], Any] = lambda: make_local_llm(num_predict=AGENT_MAX_TOKENS),
+    # The agent's model: Ollama's qwen3:8b locally, the LLM_PROVIDER model when hosted.
+    make_llm: Callable[[], Any] = lambda: make_agent_llm(num_predict=AGENT_MAX_TOKENS),
     vectors: VectorSearch | None | Literal["auto"] = "auto",
     web_enabled: bool = WEB_SEARCH_ENABLED,
     fetch_page: Callable[[str], Page] | None = None,
@@ -419,7 +443,8 @@ def create_app(
             "stores": stores,
             "examples": EXAMPLES,
             "ai_seconds": round(times.median()),
-            "model": LOCAL_LLM_MODEL,
+            "model": agent_model_name(),
+            "local": AGENT_LOCAL,  # False when hosted: the page says "cloud", not "local"
         }
 
     # ----- Catalog results -----
@@ -542,9 +567,8 @@ def create_app(
         return Memory(last["query"], pick.get("price"))
 
     def thumb_of(product: Product) -> dict[str, str] | None:
-        """A product's local thumbnails (160 and 320 px), or None (the category icon)."""
-        image = best_images(connect(), [[product.image_url or ""]])[0]
-        return {"small": thumb_url(image, 160), "large": thumb_url(image, 320)} if image else None
+        """A product's picture for the chat's cards (see picture()), or None."""
+        return picture(best_images(connect(), [[product.image_url or ""]])[0])
 
     def live_check(products: list[Product]) -> list[Live]:
         """Code's live check of the top results (agent/live.py); with the test fetch
@@ -949,10 +973,13 @@ def serve(host: str = "127.0.0.1", port: int = 8765, open_browser: bool = True) 
     from higgs_agent.search.hybrid import vectors_or_default, vocabulary_for
 
     print("Loading the search indexes…")
-    vectors_or_default("auto")
+    if SEMANTIC_SEARCH_ENABLED:  # off (SEMANTIC_SEARCH=0): chromadb is never imported
+        vectors_or_default("auto")
     vocabulary_for(db.connect())
-    # Load the AI model in the background, so the first AI pick doesn't wait for it.
-    threading.Thread(target=warm_up_model, daemon=True).start()
+    # Load the local AI model in the background, so the first AI pick doesn't wait for it.
+    # A hosted model (LLM_PROVIDER set) needs no warm-up, and Ollama isn't there.
+    if AGENT_LOCAL:
+        threading.Thread(target=warm_up_model, daemon=True).start()
 
     url = f"http://{host}:{port}/"
     if open_browser:

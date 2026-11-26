@@ -77,3 +77,17 @@ One line per decision made without asking, newest last (brief: next-round-brief.
 - 2026-11-26 · scout step 3: veli.store's product pages serve a maintenance page (a fresh retry confirmed it); recorded as the finding in docs/scout-todo.md and not forced (the user's instruction). The User-Agent is unchanged.
 - 2026-11-26 · scout step 3: Learn's crawl is capped at 150 pages and skipped for an empty JavaScript home page: the first veli.store attempt was on course for the scraper's 2,000-page crawl (over an hour at 2 s per page) and was stopped.
 - 2026-11-26 · the Render deployment (and its items 6-8: query embeddings on Render, no paid keys there, .env.example cleanup) waits until the user sends it again; one task at a time.
+- 2026-11-26 · Render deployment (free tier: 512 MB, 0.1 CPU, ephemeral disk, no Ollama):
+  - The model comes from the environment: LLM_PROVIDER / LLM_MODEL (defaults unchanged); hosted, the agent uses that provider through make_chat_model (make_agent_llm); locally, with LLM_PROVIDER unset, it stays on Ollama's qwen3:8b. Gemini gets temperature 0, max_output_tokens (the agent's 150), thinking_budget 0 for Flash, 2 retries and a 30 s timeout; no Anthropic `effort`.
+  - The agent's last turn binds Ollama's `format` only locally; a hosted model gets tool_choice="none" (the tools stay declared because the history has tool calls). Replies made of content parts are joined before the JSON is parsed.
+  - SEMANTIC_SEARCH=0 turns meaning-based search off; chromadb and langchain_ollama are then never imported. Render can't embed queries (no Ollama), and data/chroma isn't in the repo.
+  - Start: uvicorn higgs_agent.web.app:create_app --factory (every create_app argument has a default). HIGGS_DATA_DIR moves data/ for a local simulation.
+  - Pictures: the local thumbnail when it exists, else the store's own image URL (only for images the thumbnail table marks good), else the category icon; a picture that fails to load becomes the icon.
+  - Measured in a local simulation (fresh environment, Ollama on a dead port, a cleaned catalog copy): peak RSS 135 MB, without the Gemini answers (GOOGLE_API_KEY wasn't available).
+  - The seed: VACUUM INTO gives 157 MB, and only 0.1 MB (LLM cache) and 8 rows (search history) aren't needed for serving, so a plain seed/catalog.db can't get under 90 MB; held for the user's choice (gzip: 37 MB, unpacked at build in ~1 s; or leaving out the search indexes: 83 MB plus a rebuild at build).
+  - The search history (the user's own conversations) and the LLM cache never go into a seed.
+- 2026-11-26 · chat: "cheaper?" after an answer without a price (a failed answer) keeps the old budget (it used to drop it; found in the Render simulation).
+- 2026-11-26 · Render seed: option (a), seed/catalog.db.gz (37.2 MB), written by `higgs seed`, unpacked by the build; the search history and LLM cache are emptied in the seed only.
+- 2026-11-26 · Gemini key: GOOGLE_API_KEY is the only name; make_chat_model passes it explicitly (the client would also read GEMINI_API_KEY). Tests use a fake key, so the real one can't reach test output.
+- 2026-11-26 · Gemini model: gemini-2.5-flash answers 404 for new users (Google: use gemini-3.8-flash); LLM_MODEL on Render should be gemini-3.8-flash. It is only an environment value, so no code changes.
+- 2026-11-26 · agent fallback: when the model loop stops and the fallback's model call fails too (a 503 from Gemini), code picks the best-ranked real match with a proven reason, instead of answering "none fits".

@@ -35,7 +35,7 @@ from typing import Annotated
 
 import typer
 
-from higgs_agent.ai_pick import ai_recommendation, make_local_llm
+from higgs_agent.ai_pick import ai_recommendation, make_agent_llm, make_local_llm
 from higgs_agent.catalog import db
 from higgs_agent.catalog.coverage import write_coverage
 from higgs_agent.config import (
@@ -163,6 +163,17 @@ def stores_approve(
     from higgs_agent.scrapers.onboarding import approve
 
     typer.echo(approve(db.connect(), domain.strip().lower().removeprefix("www."), scrape=scrape))
+
+
+@app.command()
+def seed() -> None:
+    """Write seed/catalog.db.gz, the catalog Render serves (higgs_agent/seed.py): a VACUUM
+    INTO snapshot without the search history and the LLM cache, gzipped (< 90 MB)."""
+    from higgs_agent.seed import export_seed
+
+    r = export_seed()
+    typer.echo(f"{r.path}: {r.archive_mb:.1f} MB gzipped ({r.snapshot_mb:.1f} MB unpacked), "
+               f"{r.products:,} products")  # fmt: skip
 
 
 # ===== Scout: the agent that grows the catalog (docs/scout-spec.md) =====
@@ -687,7 +698,7 @@ def ask(
     async def run() -> None:
         """Consume the agent's events and print them."""
         started = time.monotonic()
-        llm = make_local_llm(num_predict=AGENT_MAX_TOKENS)
+        llm = make_agent_llm(num_predict=AGENT_MAX_TOKENS)  # Ollama locally, else LLM_PROVIDER
         async for event in run_agent(request, llm=llm, toolbox=default_toolbox(web_enabled=web)):
             _echo_agent_event(event)
         typer.echo(f"\n({time.monotonic() - started:.1f} s)")
@@ -718,7 +729,7 @@ def chat(
     from higgs_agent.agent.graph import AGENT_MAX_TOKENS, run_agent
     from higgs_agent.agent.tools import default_toolbox
 
-    llm = make_local_llm(num_predict=AGENT_MAX_TOKENS)
+    llm = make_agent_llm(num_predict=AGENT_MAX_TOKENS)  # Ollama locally, else LLM_PROVIDER
     toolbox = default_toolbox(web_enabled=web)
 
     async def turn(thread: str, message: str) -> None:
