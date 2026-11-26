@@ -81,7 +81,7 @@ from higgs_agent.config import (
 )
 from higgs_agent.scrapers.http import Page, PoliteClient
 from higgs_agent.search.budget import BudgetPick
-from higgs_agent.search.hybrid import HybridResult, VectorSearch, hybrid_search
+from higgs_agent.search.hybrid import BUDGET_FLOOR, HybridResult, VectorSearch, hybrid_search
 from higgs_agent.search.keyword import Filters, filter_sql, parse_request
 from higgs_agent.search.web import WebSearchUnavailable, search_web
 from higgs_agent.web import history
@@ -406,6 +406,8 @@ def create_app(
             browse_filters = replace(filters)
             if parsed.max_price is not None and browse_filters.max_price is None:
                 browse_filters.max_price = parsed.max_price
+                if browse_filters.min_price is None and not parsed.wants_cheap:
+                    browse_filters.min_price = parsed.max_price * BUDGET_FLOOR  # X/2 to X
             # Without words there is nothing to be relevant to: most stores first.
             order = sort if sort in ("price", "price_desc", "newest") else "stores"
             cards, total, page = browse_page(connect(), browse_filters, order, page, RESULT_LIMIT)
