@@ -232,3 +232,17 @@ def test_category_matches_survive_many_word_matches(catalog):
     db.upsert(catalog, [*stands, laptop])
     result = hybrid_search(catalog, "ლეპტოპი 2500 ლარამდე", vectors=None)
     assert result.parsed.max_price == 2500 and names(result)[0] == laptop.name
+
+
+def test_a_budget_searches_from_half_of_it(catalog):
+    """ "iPhone 15 Pro under 2000" means a budget of 1000-2000 (the user's rule): a 5 GEL
+    case doesn't count as a match; "cheap" keeps the lowest prices."""
+    from higgs_agent.catalog import db
+    from higgs_agent.search.hybrid import hybrid_search
+
+    db.upsert(catalog, [product("Apple iPhone 15 Pro case", 5.0),
+                        product("Apple iPhone 15 Pro 128GB", 1899.0)])  # fmt: skip
+    hits = hybrid_search(catalog, "iphone 15 pro under 2000", vectors=None).hits
+    assert [h.product.name for h in hits] == ["Apple iPhone 15 Pro 128GB"]
+    cheap = hybrid_search(catalog, "cheapest iphone 15 pro under 2000", vectors=None).hits
+    assert "Apple iPhone 15 Pro case" in [h.product.name for h in cheap]

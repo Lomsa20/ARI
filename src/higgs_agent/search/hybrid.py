@@ -312,6 +312,9 @@ def request_scope(required: list[str], concepts: list[Concept]) -> tuple[list[st
     return [], set()
 
 
+BUDGET_FLOOR = 0.5  # a stated budget X searches X/2 to X ("under 2000" = 1000-2000)
+
+
 def hybrid_search(
     conn: sqlite3.Connection,
     request: str,
@@ -339,6 +342,11 @@ def hybrid_search(
     filters = replace(filters) if filters else Filters()
     if parsed.max_price is not None and filters.max_price is None:
         filters.max_price = parsed.max_price
+        # "under 2000" means a budget of about 1000-2000 (the user's rule, 2026-11-26):
+        # without a floor, "iPhone 15 Pro under 2000" picked 5 GEL cases and screen glass.
+        # Not for "cheap"/"cheapest", which asks for the lowest price itself.
+        if filters.min_price is None and not parsed.wants_cheap:
+            filters.min_price = parsed.max_price * BUDGET_FLOOR
     pool = max(limit * 3, 60)  # candidates per list, before fusion
 
     # ----- Step 2: typos -----
