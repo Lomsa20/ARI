@@ -56,14 +56,17 @@ _GEORGIAN = re.compile(r"[ა-ჿ]")  # Georgian (Mkhedruli) letters
 
 
 # ===== The model =====
-def make_local_llm(num_predict: int = AI_MAX_TOKENS, model: str = LOCAL_LLM_MODEL) -> BaseChatModel:
+def make_local_llm(
+    num_predict: int = AI_MAX_TOKENS, model: str = LOCAL_LLM_MODEL, num_ctx: int | None = None
+) -> BaseChatModel:
     """The local model (qwen3 in Ollama) with thinking switched off (reasoning=False).
 
     Without that, qwen3 writes a long <think> section first, which is slow on a laptop CPU.
     temperature=0 keeps the answer repeatable. num_predict caps the answer in tokens (a
     runaway answer would keep the user waiting); `higgs classify --local` passes more for
     its JSON lists. keep_alive keeps the model loaded between requests, so a pick after a
-    pause doesn't start with a reload.
+    pause doesn't start with a reload. num_ctx: the context window in tokens (None: Ollama's
+    default); Scout's selector call sends ~12,000 characters of HTML and needs 8,192.
     """
     from langchain_ollama import ChatOllama  # imported here: only needed for AI features
 
@@ -74,6 +77,7 @@ def make_local_llm(num_predict: int = AI_MAX_TOKENS, model: str = LOCAL_LLM_MODE
         temperature=0,
         num_predict=num_predict,
         keep_alive=LOCAL_LLM_KEEP_ALIVE,
+        **({"num_ctx": num_ctx} if num_ctx else {}),
     )
 
 

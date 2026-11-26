@@ -1,5 +1,5 @@
 """Tests for Scout (docs/scout-spec.md): step 1, its tables and the existing catalog linked
-to them; step 2, the recipe runner (ingest, refresh). An in-memory catalog, fake store
+to them; step 2, the recipe runner (ingest, refresh); step 3, Learn. An in-memory catalog, fake store
 pages (conftest.FakeSession); no network, no model."""
 
 import pytest
@@ -8,7 +8,15 @@ from test_keyword import product
 
 from higgs_agent.catalog import db
 from higgs_agent.catalog.models import Product
-from higgs_agent.config import StoreConfig
+from higgs_agent.config import ExtractRules, StoreConfig
+from higgs_agent.scout.learn import (
+    ProposedSelectors,
+    compare_rules,
+    find_search_url,
+    learn,
+    trim_html,
+    url_pattern,
+)
 from higgs_agent.scout.recipe import Recipe, latest_recipe, save_recipe
 from higgs_agent.scout.runner import run_recipe
 from higgs_agent.scout.schema import ensure_schema, link
@@ -243,3 +251,179 @@ def test_prices_in_another_currency_are_skipped():
     built = build_product(draft, url=f"{SHOP}/p/1", store="shop.ge", source="html",
                           category="other", subcategory=None)  # fmt: skip
     assert validate(built, draft, "shop.ge") == "currency USD"
+
+
+# ===== Build step 3: Learn =====
+
+FILLER = (
+    "<p>" + "Fast delivery in Tbilisi, warranty and returns. " * 8 + "</p>"
+)  # real pages have text
+
+
+def jsonld_page(name: str, price: int) -> str:
+    """A product page with schema.org Product JSON-LD (name, GEL price, image)."""
+    return (
+        '<html><head><script type="application/ld+json">{"@context": "https://schema.org", '
+        f'"@type": "Product", "name": "{name}", "image": "{SHOP}/img/{price}.jpg", '
+        f'"offers": {{"@type": "Offer", "price": "{price}", "priceCurrency": "GEL"}}}}</script>'
+        f"</head><body><h1>{name}</h1>{FILLER}</body></html>"
+    )
+
+
+def selector_page(name: str, price: int) -> str:
+    """A product page without JSON-LD: the model has to find selectors."""
+    return (
+        f'<html><body><nav class="menu">Laptops Phones</nav><h1 class="title">{name}</h1>'
+        f'<div class="price-now">{price} ₾</div><img class="main-photo" src="/img/{price}.jpg">'
+        f'<button id="buy">Add to cart</button>{FILLER}</body></html>'
+    )
+
+
+class SelectorModel:
+    """Stands in for the model: each structured call returns the next scripted proposal
+    (and records what it was sent)."""
+
+    def __init__(self, *proposals: ProposedSelectors):
+        """proposals: the model's answers, in order."""
+        self.proposals = list(proposals)
+        self.sent: list[list] = []
+
+    def with_structured_output(self, schema, method=None):
+        """Like LangChain: a runnable whose invoke() returns the next proposal."""
+        model = self
+
+        class Runnable:
+            def invoke(self, messages):
+                """Record the messages, answer with the next proposal."""
+                model.sent.append(messages)
+                return model.proposals.pop(0)
+
+        return Runnable()
+
+
+def learn_site(conn, pages: dict[int, str], home: str = "<html><body>shop</body></html>", **kwargs):
+    """learn() on shop.ge with these product pages; returns (report, the fake session)."""
+    routes = shop_routes(pages)
+    routes[f"{SHOP}/"] = home
+    session = FakeSession(routes)
+    return learn(conn, "shop.ge", client=PoliteClient(session=session), **kwargs), session
+
+
+def test_learn_uses_json_ld_without_the_model(shop):
+    """Pages with Product JSON-LD: method "jsonld", validated on 5 pages, no model made;
+    the URL pattern and the home page's search form go into the recipe."""
+    pages = {n: jsonld_page(f"MSI RTX 50{n}0", 1000 + n) for n in range(1, 9)}
+    form = '<html><body><form action="/search"><input type="search" name="q"></form></body></html>'
+
+    def no_model():
+        raise AssertionError("JSON-LD pages must not load the model")
+
+    report, _ = learn_site(shop, pages, home=form, make_llm=no_model)
+    assert (report.fields_method, report.model_calls, report.validated) == ("jsonld", 0, 5)
+    assert report.status == "approved" and report.recipe_version == 2  # v1 was hand-written
+    assert report.recipe.search_url == f"{SHOP}/search?q={{query}}"
+    assert report.url_pattern and all(
+        __import__("re").search(report.url_pattern, f"{SHOP}/p/{n}") for n in range(1, 9)
+    )
+    row = shop.execute("SELECT step, model_calls FROM scout_runs WHERE step = 'learn'").fetchone()
+    assert tuple(row) == ("learn", 0)
+
+
+def test_learn_asks_the_model_and_retries_with_the_errors(shop):
+    """No JSON-LD: the model's first selectors miss the price, validation fails, the model
+    sees the errors and its second answer passes (2 calls, never one per product)."""
+    pages = {n: selector_page(f"Lenovo IdeaPad {n}", 1500 + n) for n in range(1, 9)}
+    wrong = ProposedSelectors(name="h1.title", price=".price", image="img.main-photo@src")
+    right = ProposedSelectors(
+        name="h1.title", price=".price-now", image="img.main-photo@src", in_stock="#buy"
+    )
+    model = SelectorModel(wrong, right)
+    report, _ = learn_site(shop, pages, llm=model)
+    assert (
+        report.fields_method == "model" and report.model_calls == 2 and report.status == "approved"
+    )
+    assert "no price" in model.sent[1][1].content  # the retry carries the validation errors
+    assert (
+        "<script" not in model.sent[0][1].content and "Lenovo IdeaPad" in model.sent[0][1].content
+    )
+    assert report.recipe.extract.selectors.price == ".price-now"
+    assert (
+        shop.execute("SELECT model_calls FROM scout_runs WHERE step = 'learn'").fetchone()[0] == 2
+    )
+
+
+def test_learn_says_when_pages_are_built_by_javascript(shop):
+    """A store whose HTML is an empty shell (the browser builds it with JavaScript): no
+    product URLs are recognized and no selectors could read it; Learn says why, calls no
+    model, and the store is broken."""
+    shell = '<html><body><div id="root"></div><script src="/app.js"></script></body></html>'
+    report, _ = learn_site(
+        shop, {n: shell for n in range(1, 9)}, home=shell, make_llm=lambda: SelectorModel()
+    )
+    assert report.status == "broken" and report.model_calls == 0
+    assert "JavaScript" in report.reason
+
+
+def test_url_patterns_trim_and_search_forms():
+    """The product URLs' shared shape; the page the model sees (no scripts, only class /
+    id / href / src, cut around the <h1>); an OpenCart search form with its hidden route."""
+    pattern, coverage = url_pattern(
+        [f"https://pclion.ge/en/product/{n}-gpu-rtx-50{n}0" for n in range(30)]
+    )
+    assert coverage == 1.0 and pattern == r"^https?://[^/]+/en/product/[^/]+/?(?:\?.*)?$"
+    html = ('<html><body><script>evil()</script><div class="a" data-x="1" style="c">'
+            + "<p>menu</p>" * 3000 + '<h1 id="t">Name</h1></div></body></html>')  # fmt: skip
+    trimmed = trim_html(html)
+    assert "evil" not in trimmed and "data-x" not in trimmed and "style" not in trimmed
+    assert len(trimmed) <= 12_000 and '<h1 id="t">Name</h1>' in trimmed
+    form = ('<form action="index.php" method="get"><input type="hidden" name="route" '
+            'value="product/search"><input type="text" name="search"></form>')  # fmt: skip
+    assert find_search_url(form, "https://pclion.ge/") == (
+        "https://pclion.ge/index.php?route=product%2Fsearch&search={query}"
+    )
+
+
+def test_compare_rules_compares_values_not_selector_text():
+    """Two selector sets that differ in text but read the same values count as equal; a
+    field they read differently is listed with both values."""
+    from higgs_agent.scrapers.http import Page
+
+    pages = [
+        Page(url=f"{SHOP}/p/{n}", text=selector_page(f"Lenovo {n}", 1500 + n)) for n in range(1, 3)
+    ]
+    a = ExtractRules(name="h1", price=".price-now", image="img@src", in_stock="#buy")
+    b = ExtractRules(name="h1.title", price="div.price-now", image="img.main-photo@src")
+    table = compare_rules(pages, a, b)
+    assert table["name"][0] == table["price"][0] == table["image"][0] == 2
+    assert table["availability"] == (0, [("/p/1", True, None), ("/p/2", True, None)])
+
+
+def test_an_image_selector_without_an_attribute_gets_one():
+    """qwen3 named the image element without "@src" (pclion.ge); code adds it: @src for
+    an <img>, @href for a link; a selector that has an attribute stays as it is."""
+    from higgs_agent.scout.learn import complete_image_rule
+
+    assert (
+        complete_image_rule("#myCarousel .f-carousel__slide img")
+        == "#myCarousel .f-carousel__slide img@src"
+    )
+    assert complete_image_rule("img.main") == "img.main@src"
+    assert complete_image_rule("a.zoom") == "a.zoom@href"
+    assert (
+        complete_image_rule("[data-fancybox=gallery]@data-src")
+        == "[data-fancybox=gallery]@data-src"
+    )
+
+
+def test_a_javascript_home_page_without_a_sitemap_is_not_crawled(shop):
+    """No sitemap and an empty JavaScript shell for a home page: Learn checks robots.txt,
+    the home page and the usual sitemap places, crawls nothing, and says why."""
+    shell = '<html><body><div id="__next"></div><script src="/_next/app.js"></script></body></html>'
+    routes = {f"{SHOP}/robots.txt": "User-agent: *\nAllow: /\n", f"{SHOP}/": shell}
+    session = FakeSession(routes)
+    report = learn(
+        shop, "shop.ge", client=PoliteClient(session=session), make_llm=lambda: SelectorModel()
+    )
+    assert report.status == "broken" and report.model_calls == 0
+    assert "built by JavaScript" in report.reason and "no usable sitemap" in report.reason
+    assert all(u.endswith(("/robots.txt", "/")) or "sitemap" in u for u in session.calls)

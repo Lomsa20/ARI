@@ -324,6 +324,23 @@ A second agent that grows the catalog: discover -> qualify -> learn (a recipe pe
   - `PoliteClient(cache_max_age_s=6 h)` (new option): pages read within 6 hours aren't fetched again.
 - **Real store (2026-11-25), itworks.ge, `higgs scout ingest itworks.ge --limit 50`:** 104 s at 2 s/request, 50/50 valid, 2 updated, 48 unchanged, 0 added (all already seed products), 0 model calls. A refresh 2 minutes later: 5 s from the cache, 50 unchanged. Found 1,000 URLs because a limited run reads at most 20x the limit. Its stock selectors leave in_stock empty on ~25% of pages (457/1,888 in the catalog too): a recipe weakness, for Learn to improve.
 
+**Step 3, Learn** (`scout/learn.py`, `higgs scout learn <domain> [--compare-config]`; for approved or broken stores):
+- Steps: `check_access`, `discover()`; `url_pattern()` (the URLs' shared shape: a segment shared by half the URLs stays literal, digits become `\d+`, others `[^/]+`; up to 3 shapes covering 95%, else none).
+- **The sample:** URLs the catalog already holds as this store's products come first; else pages with exactly one `<h1>` that look like product pages. pclion.ge's one-segment sitemap mixes in brand pages, which failed every selector.
+- **JSON-LD** on the learning page and 4/5 validation pages (name, GEL price, absolute image) -> `jsonld`, no model call.
+- **Else the model** (`make_local_llm(num_ctx=8192)`, `with_structured_output(ProposedSelectors, json_schema)`):
+  - It sees the page `trim_html`ed (no script/style/svg/comments, only class/id/href/src, 12,000 characters around the `<h1>`), with an untrusted-content system prompt.
+  - Code checks each selector is valid CSS (`selector_errors`; qwen3 once wrote XPath) and adds a forgotten `@src`/`@href` to the image (`complete_image_rule`; qwen3 forgot it twice on pclion.ge).
+  - Validation needs name, price and image on 4 of 5; one retry with the errors; otherwise the store is broken.
+- `has_product_text` stops a JavaScript-built store before any model call, with the reason.
+- **Search URL:** found by code from the home page's GET search form (hidden inputs kept).
+- **Recipe:** versioned; the store becomes approved (or broken with the reason); a `scout_runs` row with `model_calls`.
+- **`--compare-config`:** `compare_rules` compares the learned selectors with stores.yaml's by the values they read on the same validation pages (name, price, image, availability).
+- **Real runs (2026-11-26):**
+  - pcshop.ge: 35 s, JSON-LD, 0 model calls, pattern `/shop/<slug>` covers 100% of 4,111 URLs, search `?post_type=product&lang=en&s=`.
+  - pclion.ge: 1 model call, 5/5 valid. Against the hand-written selectors: name 5/5, price 5/5, image 1/5 (the same photo at 500 px instead of 1,400 px), availability 0/5 (the model took the sold-out text as in stock).
+  - **To fix later:** `docs/scout-todo.md` (pclion availability and image, itworks.ge's 457/1,888 unknown stock).
+
 ## LLM usage (`config.py`)
 
 - Built with `init_chat_model(LLM_MODEL, model_provider=LLM_PROVIDER, ...)`. The defaults are `"anthropic"`, `"claude-haiku-5-5"`. The one-line switches are `"claude-sonnet-5-5"`, or `"ollama"` + `"qwen3:8b"`.
@@ -365,7 +382,8 @@ langchain, langchain-anthropic, langchain-ollama, requests, lxml, pyyaml, pydant
 | `chat`: multi-turn chat with memory; each message refines the last request; `/new` starts a new thread, `/quit` ends | done (2026-11-24) |
 | `eval [--semantic/--no-semantic]`: run `eval/queries.yaml`, write `eval/results.md` | done (search); agent metrics at M5 |
 | `scout init [--db PATH]`: Scout step 1 (tables, stores seeded, products linked) | done 2026-11-25 (applied) |
-| `scout recipe <domain> [--set FILE]` / `scout ingest <domain> [--limit N]` / `scout refresh <domain> [--limit N]` / `scout runs`: step 2 | built 2026-11-25; waiting for the user's OK |
+| `scout recipe <domain> [--set FILE]` / `scout ingest <domain> [--limit N]` / `scout refresh <domain> [--limit N]` / `scout runs`: step 2 | done 2026-11-25 (user's OK) |
+| `scout learn <domain> [--compare-config]`: step 3 | built 2026-11-26; waiting for the user's OK |
 
 ## Code comments (rules from the spec; follow in every file)
 
@@ -412,7 +430,7 @@ src/higgs_agent/
   web/history.py             search history (table search_history)
   agent/chat.py              chat follow-ups merged into the last request; thread memory
   scout/    schema.py (Scout's tables; seed stores; products linked)  recipe.py (recipes)
-            runner.py (ingest / refresh by recipe, code only)  (more per build step)
+            runner.py (ingest / refresh by recipe, code only)  learn.py (Learn: a store's recipe)
 config/scout/                hand-written Scout recipes (itworks.ge.json)
   cli.py
 run.sh                       ./run.sh web (web page) or ./run.sh "<request>" [--ai] (CLI)
@@ -421,6 +439,7 @@ config/discovery.yaml        store discovery: approval mode, queries, vetting th
 deploy/                      nightly.sh, weekly-discover.sh, systemd/ timers, install-timers.sh
 docs/redesign-spec.md        the current web page design (user's redesign, 2026-11-25)
 docs/scout-spec.md           Scout, the catalog-growing agent (user's spec, 2026-11-25)
+docs/scout-todo.md           store problems for Learn to fix later
 docs/design.md               the earlier web page design plan + screenshot review
 tests/      conftest.py (FakeSession, StubLLM), one test file per module, test_live.py,
             fixtures/<store>/product1.html.gz + .url (real pages)

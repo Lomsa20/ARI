@@ -70,3 +70,7 @@ One line per decision made without asking, newest last (brief: next-round-brief.
 - 2026-11-25 · scout step 2: Scout re-reading a seed product keeps origin "seed" (origin = who added it); only products Scout adds get "scout".
 - 2026-11-25 · scout step 2: the missing-product rule runs only on full refreshes that met the 80% success rate: a demo run (limit) or a broken run would otherwise mark good products missing.
 - 2026-11-25 · scout step 2: Scout's runs use a 6-hour page cache (PoliteClient cache_max_age_s), as the spec asks; the nightly scrape's cache is unchanged.
+- 2026-11-26 · scout step 3 (user: "a"): Learn demonstrated on pcshop.ge (JSON-LD) and pclion.ge (the model), the latter compared with stores.yaml's selectors by extracted values on the same 5 pages, per field.
+- 2026-11-26 · scout step 3: Learn samples pages the catalog already knows as products (else pages with one <h1>): pclion.ge's sitemap mixes brand pages into its one-segment URLs, and the first run failed validation on them, not on the selectors.
+- 2026-11-26 · scout step 3: code completes a model's image selector without an attribute (@src for <img>, else @href) and rejects selectors that aren't valid CSS before validating; both mistakes happened with qwen3:8b on pclion.ge.
+- 2026-11-26 · scout step 3: availability isn't part of validation (the spec requires name, price, image); the pclion.ge recipe's inverted availability is logged in docs/scout-todo.md, and nothing reads stores from recipes yet (stores.yaml stays the nightly list until step 6).

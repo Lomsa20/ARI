@@ -284,6 +284,60 @@ def scout_refresh(
     _scout_run(domain, "refresh", limit)
 
 
+@scout_app.command("learn")
+def scout_learn(
+    domain: Annotated[str, typer.Argument(help="An approved or broken store")],
+    compare_config: Annotated[
+        bool,
+        typer.Option(
+            "--compare-config",
+            help="Compare the learned selectors with config/stores.yaml's, by the values "
+            "they read on the same validation pages",
+        ),
+    ] = False,
+) -> None:
+    """Build step 3: learn a store's recipe (JSON-LD if the pages have it, else the
+    model's CSS selectors), validate it on 5 pages, and store it."""
+    import json
+
+    _setup_logging(verbose=False, quiet_console=True)
+    from higgs_agent.config import load_stores
+    from higgs_agent.scout.learn import COMPARED, compare_rules, learn
+
+    started = time.monotonic()
+    r = learn(db.connect(), domain, make_llm=lambda: make_local_llm(num_predict=400, num_ctx=8192))
+    typer.echo(f"learn {domain}: {time.monotonic() - started:.0f} s, store status {r.status}")
+    typer.echo(f"  product URLs: {r.urls_found:,} via {r.url_method}; pattern: {r.url_pattern}")
+    for attempt in r.attempts:
+        typer.echo(f"  tried {attempt}")
+    typer.echo(f"  fields from: {r.fields_method}; model calls: {r.model_calls}; "
+               f"validated: {r.validated}/{len(r.pages) or 5}; search URL: {r.search_url}")  # fmt: skip
+    typer.echo(f"  {r.reason}")
+    if r.recipe:
+        typer.echo(f"recipe v{r.recipe_version}:")
+        typer.echo(json.dumps(r.recipe.model_dump(exclude_none=True), indent=2, ensure_ascii=False))
+    # The learned selectors against the hand-written ones, by what they read.
+    if compare_config and r.recipe and r.recipe.extract.selectors:
+        hand = next((s.extract for s in load_stores() if s.domain == domain and s.extract), None)
+        if hand is None:
+            typer.echo("(no hand-written selectors in config/stores.yaml to compare with)")
+            return
+        table = compare_rules(r.pages, r.recipe.extract.selectors, hand)
+        typer.echo(f"\nlearned vs config/stores.yaml, same {len(r.pages)} pages:")
+        typer.echo(f"  {'field':13} {'same values':12} differences (page: learned | hand-written)")
+
+        def shown(value: object) -> str:
+            """A value for the table: long ones (image URLs) by their end, which differs."""
+            text = str(value)
+            return text if len(text) <= 48 else "…" + text[-47:]
+
+        for f in COMPARED:
+            same, diffs = table[f]
+            typer.echo(f"  {f:13} {same}/{len(r.pages)}")
+            for path, learned, written in diffs:
+                typer.echo(f"  {'':13} {path[:40]}: {shown(learned)} | {shown(written)}")
+
+
 @scout_app.command("runs")
 def scout_runs(limit: Annotated[int, typer.Option(help="Rows to show")] = 10) -> None:
     """The newest scout_runs rows (the run log)."""
