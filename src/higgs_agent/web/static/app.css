@@ -1,5 +1,5 @@
 /*
-  Parts finder styles: one shared stylesheet for the three screens (Home, agent Results,
+  ARI styles: one shared stylesheet for the three screens (Home, agent Results,
   Browse), following docs/redesign-spec.md. Plain CSS, no build step.
 
   Order: fonts -> design tokens -> base -> shared components (header, search field,
@@ -74,7 +74,9 @@
   --accent-soft: #EEF2FC;
   --live: #15803D;
   --unverified: #B4530A;
-  --photo-bg: #ECEEF1;
+  /* Product photos always sit on a white tile, whatever the theme: store photos are
+     shot on white, so they look the same on every page. */
+  --photo-bg: #FFFFFF;
   --icon-muted: #8A919E;
 
   /* The agent's pick card: an ink panel with its own light-on-dark set. */
@@ -217,7 +219,8 @@ body[data-view="chat"] .site-footer { display: none !important; }
 }
 .nav-link:hover { background: var(--bg); color: var(--ink); }
 .nav-link .icon { width: 18px; height: 18px; }
-.icon-btn.filters-open { display: none; }  /* phones only (below; beats .icon-btn) */
+.icon-btn.filters-open, .icon-btn.nav-toggle { display: none; }  /* phones only (below; beats .icon-btn) */
+.sum-short { display: none; }  /* phones: "✓ N steps" instead of the full steps line */
 
 /* Language toggle: a two-button segmented control; the chosen one is white and raised. */
 .lang-toggle {
@@ -326,14 +329,14 @@ body[data-view="chat"] .site-footer { display: none !important; }
 .steps .running { font-style: italic; }
 
 /* ===== Product photo tile (rows, cards, pick) ===== */
+/* A white tile with padding; the photo is fitted inside it (object-fit: contain), never
+   blended, filtered or faded. A thin border keeps the white tile visible on white cards. */
 .thumb {
-  flex: none; width: 76px; height: 76px;
+  flex: none; width: 76px; height: 76px; padding: 6px;
   display: grid; place-items: center; overflow: hidden;
-  border-radius: var(--r-btn); background: var(--photo-bg);
+  border: 1px solid var(--divider); border-radius: var(--r-btn); background: var(--photo-bg);
 }
-/* multiply: a photo's white background takes the tile's grey, so every photo sits on the
-   same tile. */
-.thumb img { width: 100%; height: 100%; object-fit: contain; mix-blend-mode: multiply; }
+.thumb img { width: 100%; height: 100%; object-fit: contain; }
 /* A photo still loading shows nothing, not its (empty) alt text box. */
 .thumb img { color: transparent; }
 .thumb .icon { width: 28px; height: 28px; color: var(--icon-muted); stroke-width: 1.5; }
@@ -365,7 +368,6 @@ body[data-view="chat"] .site-footer { display: none !important; }
 .row-price { flex: none; text-align: right; font-size: 20px; }
 .row-open { flex: none; }
 .row.out .row-name, .row.out .row-price { color: var(--text-3); }
-.row.out .thumb { opacity: 0.6; }
 
 /* A card's other stores, opened with "+2 stores". */
 .offers { margin: 8px 0 0; padding: 0; list-style: none; border-top: 1px dashed var(--border); }
@@ -392,7 +394,7 @@ body[data-view="chat"] .site-footer { display: none !important; }
   border: 1px solid var(--border); border-radius: var(--r-card);
   overflow: hidden;
 }
-.rows.grid .thumb { width: 100%; height: 168px; border-radius: 0; }
+.rows.grid .thumb { width: 100%; height: 168px; padding: 14px; border: 0; border-radius: 0; }
 .rows.grid .thumb img { width: 70%; height: 140px; }
 .rows.grid .thumb .icon { width: 36px; height: 36px; }
 .rows.grid .row-body { padding: 16px 18px 0; }
@@ -705,29 +707,38 @@ body[data-view="chat"] { height: 100vh; overflow: hidden; }
 /* ===== Phones (below 640px) ===== */
 @media (max-width: 639.98px) {
   :root { --gutter: 16px; }
-  .header-inner { gap: 10px; padding-top: 10px; padding-bottom: 10px; }
-  /* Results and Browse: the logo becomes a button; the search field takes the line. */
-  body:not([data-view="home"]) .logo-text {
-    position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap;
-  }
-  .logo-mark { width: 44px; height: 44px; border-radius: var(--r-btn); }
+  /* One row: logo and "ARI", (Browse: the search field and filters), the menu button. */
+  .header-inner { position: relative; flex-wrap: nowrap; gap: 8px; padding-top: 8px; padding-bottom: 8px; }
+  .logo { flex: none; gap: 8px; }
+  .logo-mark { width: 40px; height: 40px; border-radius: var(--r-btn); }
   .header-search { order: 1; flex: 1 1 0; min-width: 0; }
   .header-search .btn { display: none; }  /* Enter searches (one field: implicit submit) */
   .search { height: 46px; }
   .search-box > .icon { left: 12px; }
   .search-box input { padding-left: 40px; }
   .icon-btn.filters-open { display: inline-grid; order: 2; }
-  /* The nav: icons only (their names stay for screen readers), on its own line. */
-  .nav { order: 3; margin-left: auto; }
-  body:not([data-view="home"]) .nav { width: 100%; justify-content: flex-end; }
-  .nav-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-  .nav-link { width: 44px; padding: 0; justify-content: center; }
+  /* The nav folds into the menu button: a panel under the header when it is open. */
+  .icon-btn.nav-toggle { display: inline-grid; order: 3; margin-left: auto; }
+  body[data-view="browse"] .icon-btn.nav-toggle { margin-left: 0; }  /* the search field fills the row */
+  .nav {
+    display: none; position: absolute; top: calc(100% + 4px); right: var(--gutter); z-index: 30;
+    flex-direction: column; align-items: stretch; gap: 2px; min-width: 200px; padding: 8px;
+    border: 1px solid var(--border); border-radius: var(--r-card);
+    background: var(--surface); box-shadow: var(--shadow-pop);
+  }
+  .site-header.menu-open .nav { display: flex; }
+  .nav-link { justify-content: flex-start; }
+  .nav .lang-toggle { align-self: flex-start; margin: 6px 0 2px 8px; }
 
   /* Home */
   .home { padding-top: 40px; padding-bottom: 56px; }
   .hero h1 { font-size: 38px; }
   .hero h1:lang(ka) { font-size: 30px; }
-  .hero-sub { font-size: 15px; margin-bottom: 24px; }
+  /* Home on a phone: the heading, the search and 3 example chips. */
+  .eyebrow, .hero-sub, .helper { display: none; }
+  .hero h1 { margin-bottom: 24px; }
+  .hero .chip-row { margin-top: 24px; }
+  .hero .chip-row .chip:nth-of-type(n+4) { display: none; }  /* chips are the only buttons there */
   .search--home { height: 56px; flex-wrap: nowrap; }
   .search--home .btn { padding: 0 16px; }
   .step-cards { margin-top: 40px; }
@@ -747,7 +758,7 @@ body[data-view="chat"] { height: 100vh; overflow: hidden; }
 
   /* Compact rows: 56px photo, name, store with marker, price on the right. */
   .row { gap: 12px; padding: 12px; }
-  .thumb { width: 56px; height: 56px; }
+  .thumb { width: 56px; height: 56px; padding: 4px; }
   .row-cat, .row-open { display: none; }
   .row-name { font-size: 15px; }
   .row-price { font-size: 16px; }
@@ -773,6 +784,8 @@ body[data-view="chat"] { height: 100vh; overflow: hidden; }
   .thread { padding: 18px 16px 12px; }
   .msg-user { font-size: 15px; }
   .steps-detail, .working { margin-left: 0; }
+  .sum-full { display: none; }
+  .sum-short { display: inline; }  /* "✓ 4 steps" */
   .answer { font-size: 15px; }
   .pcard { flex-basis: 100%; grid-template-columns: 56px 1fr auto; padding: 12px; }
   .pcard .thumb { width: 56px; height: 56px; grid-row: span 1; }

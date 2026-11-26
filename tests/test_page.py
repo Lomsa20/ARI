@@ -5,6 +5,7 @@ No internet: the server runs on 127.0.0.1 and the AI and web search are fakes. S
 when Firefox or geckodriver is missing (the page's JavaScript has no other test harness).
 """
 
+import re
 import shutil
 import socket
 import threading
@@ -407,3 +408,56 @@ def test_georgian_renders_in_noto_sans_georgian(site, browser):
     """)
     assert "Noto Sans Georgian" in loaded
     assert browser.execute_script("return document.querySelector('#rows .row-name').lang") == "ka"
+
+
+def test_phone_header_menu_home_and_short_steps(site, browser):
+    """Below 640px: the header is one row (logo, "ARI", menu button); the menu holds
+    Browse, History and the language toggle; Home shows only the heading, the search and
+    3 example chips; a chat answer's steps line is just "✓ N steps"."""
+    browser.set_window_size(500, 900)
+    try:
+        browser.get(f"{site}/")
+        wait_for(browser, lambda b: b.find_elements(By.CSS_SELECTOR, "#home-chips .chip"))
+        middles = browser.execute_script("""
+            return ['.logo-mark', '.logo-text', '#nav-toggle'].map((s) => {
+              const r = document.querySelector(s).getBoundingClientRect();
+              return (r.top + r.bottom) / 2; })""")
+        assert max(middles) - min(middles) < 4  # one row: centred on the same line
+        assert browser.find_element(By.CSS_SELECTOR, ".logo-text").text == "ARI"
+        assert not browser.find_element(By.ID, "nav-browse").is_displayed()
+        browser.find_element(By.ID, "nav-toggle").click()
+        for target in ("nav-browse", "nav-history"):
+            assert browser.find_element(By.ID, target).is_displayed()
+        assert browser.find_element(By.CSS_SELECTOR, ".nav .lang-toggle").is_displayed()
+        browser.find_element(By.ID, "nav-toggle").click()
+        assert not browser.find_element(By.ID, "nav-browse").is_displayed()
+        for hidden in (".eyebrow", ".hero-sub", ".helper"):
+            assert not browser.find_element(By.CSS_SELECTOR, hidden).is_displayed()
+        shown = [c for c in browser.find_elements(By.CSS_SELECTOR, "#home-chips .chip")
+                 if c.is_displayed()]  # fmt: skip
+        assert len(shown) == 3
+
+        browser.get(f"{site}/?q=RTX")
+        wait_for(browser, answered)
+        line = browser.find_element(By.CSS_SELECTOR, ".steps-summary").text
+        assert re.fullmatch(r"\d+ steps?", line.strip()), line
+    finally:
+        browser.set_window_size(1280, 1000)
+
+
+def test_photos_sit_on_a_white_tile_without_effects(site, browser):
+    """Every photo tile is white with padding; the photo is contained and never blended,
+    filtered or faded (out-of-stock rows grey their text, not the photo)."""
+    browser.set_window_size(1280, 1000)
+    browser.get(f"{site}/browse?q=HDMI")
+    wait_for(browser, lambda b: names(b))
+    style = browser.execute_script("""
+        const tile = document.querySelector('.thumb'), s = getComputedStyle(tile);
+        const probe = document.createElement('img'); tile.append(probe);
+        const i = getComputedStyle(probe);
+        const out = {bg: s.backgroundColor, pad: s.paddingTop, opacity: s.opacity,
+                     fit: i.objectFit, blend: i.mixBlendMode, filter: i.filter, io: i.opacity};
+        probe.remove(); return out;""")
+    assert style["bg"] == "rgb(255, 255, 255)" and style["pad"] != "0px"
+    assert style["fit"] == "contain" and style["blend"] == "normal"
+    assert style["filter"] == "none" and style["opacity"] == style["io"] == "1"

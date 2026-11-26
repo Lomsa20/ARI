@@ -337,7 +337,7 @@ def create_app(
     suggestions accepted per day."""
     times = pick_times or PickTimes()
     limits = limits or Limits()
-    app = FastAPI(title="Parts finder", docs_url=None, redoc_url=None)
+    app = FastAPI(title="ARI", docs_url=None, redoc_url=None)
     app.add_middleware(GuestSession)  # request.state.session: the browser's guest session
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
     # Product thumbnails made by `higgs thumbs` (catalog/images.py): local, so the page
@@ -1107,5 +1107,5 @@ def serve(host: str = "127.0.0.1", port: int = 8765, open_browser: bool = True) 
     url = f"http://{host}:{port}/"
     if open_browser:
         threading.Timer(1.0, webbrowser.open, args=[url]).start()
-    print(f"Parts finder running at {url} (Ctrl+C to stop)")
+    print(f"ARI running at {url} (Ctrl+C to stop)")
     uvicorn.run(create_app(), host=host, port=port, log_level="warning")

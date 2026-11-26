@@ -93,7 +93,7 @@ def events(body: str) -> list[tuple[str, dict]]:
 def test_page_and_static_files_are_served(shop):
     """The single page, its script, style and bundled Georgian font (works offline)."""
     c = client(shop)
-    assert "Parts finder" in c.get("/").text
+    assert "<title>ARI</title>" in c.get("/").text
     for path in ("/static/app.js", "/static/app.css", "/static/fonts/noto-sans-georgian.woff2"):
         assert c.get(path).status_code == 200
 

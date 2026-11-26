@@ -1,6 +1,6 @@
-# higgs-agent
+# ARI
 
-A parts finder for Georgian online tech stores (Higgs AI agent course). Describe what you need in Georgian or English. It searches a catalog scraped from Georgian stores, tolerates typos and vague requests, compares prices across stores, and falls back to a live web search.
+ARI (package `higgs-agent`) is a shopping agent for Georgian online tech stores (Higgs AI agent course). Describe what you need in Georgian or English. It searches a catalog scraped from Georgian stores, tolerates typos and vague requests, compares prices across stores, and falls back to a live web search.
 
 - **Scraper:** one generic pipeline for every store (sitemaps + schema.org JSON-LD). Adding a store means adding its domain to `config/stores.yaml`.
 - **Search:** keywords, typo correction, Georgian–English synonyms, substring and meaning-based matches, merged with reciprocal rank fusion. Exact part numbers always come first.

@@ -24,7 +24,7 @@
 // ===== Texts in both languages =====
 const TEXT = {
   en: {
-    title: "Parts finder", skip: "Skip to content", searchLabel: "What do you need?", search: "Search",
+    title: "ARI", skip: "Skip to content", searchLabel: "What do you need?", search: "Search",
     searchShort: "Search the catalog", homePlaceholder: "e.g. Arduino starter kit under 80 GEL",
     eyebrow: "Georgian tech stores · one search", heroLine1: "Describe the part.", heroLine2: "Get one clear pick.",
     heroSub: "The agent searches the catalog, checks prices live on the store page, and goes to the web when the catalog falls short.",
@@ -33,7 +33,7 @@ const TEXT = {
     step1Title: "Describe it your way", step1Text: "Name, budget, what it’s for. Broken spelling and mixed languages are fine.",
     step2Title: "The agent does the legwork", step2Text: "Catalog first, live price checks next, the web only when needed. Every step is shown.",
     step3Title: "One pick, with the why", step3Text: "Price, store and the reason it fits — then refine in chat: “cheaper?”, “only MSI”.",
-    browseCatalog: "Browse catalog", askAgent: "Ask the agent", history: "History", navLabel: "Main", language: "Language",
+    browseCatalog: "Browse catalog", askAgent: "Ask the agent", history: "History", navLabel: "Main", menu: "Menu", language: "Language",
     browseTitle: "Browse the catalog", browseSub: "Plain search and filters — instant, no agent in the loop.",
     notSure: "Not sure which fits?",
     filters: "Filters", reset: "Reset", close: "Close", category: "Category", all: "All", priceRange: "Price, ₾",
@@ -80,6 +80,7 @@ const TEXT = {
       searched: "Searched catalog", searchedKind: (k) => `Searched ${k}`, found: (n) => `${number(n)} found`,
       live: (n) => `${n} prices checked live`, web: (n) => `web · ${n} found`, webNone: "web · nothing usable",
       noExact: "no exact match", widened: "widened the search", fallback: "simple pick",
+      steps: (n) => `${n} ${n === 1 ? "step" : "steps"}`,  // the phone's short line
     },
     working: (s, usual) => `Working… ${s} s · usually about ${usual} s on this computer`,
     workingCloud: (s, usual) => `Working… ${s} s · usually about ${usual} s`,
@@ -143,7 +144,7 @@ const TEXT = {
     },
   },
   ka: {
-    title: "ნაწილების მძებნელი", skip: "შიგთავსზე გადასვლა", searchLabel: "რას ეძებთ?", search: "ძიება",
+    title: "ARI", skip: "შიგთავსზე გადასვლა", searchLabel: "რას ეძებთ?", search: "ძიება",
     searchShort: "კატალოგში ძიება", homePlaceholder: "მაგ.: Arduino-ს ნაკრები 80 ლარამდე",
     eyebrow: "ქართული ტექნიკის მაღაზიები · ერთი ძიება", heroLine1: "აღწერეთ ნაწილი.", heroLine2: "მიიღეთ ერთი მკაფიო არჩევანი.",
     heroSub: "აგენტი ეძებს კატალოგში, ფასებს პირდაპირ მაღაზიის გვერდზე ამოწმებს და ინტერნეტს მაშინ მიმართავს, როცა კატალოგი არ კმარა.",
@@ -152,7 +153,7 @@ const TEXT = {
     step1Title: "აღწერეთ თქვენებურად", step1Text: "სახელი, ბიუჯეტი, დანიშნულება. შეცდომები და შერეული ენები პრობლემა არ არის.",
     step2Title: "აგენტი თავად ეძებს", step2Text: "ჯერ კატალოგი, მერე ფასების პირდაპირ შემოწმება, ინტერნეტი მხოლოდ საჭიროებისას. ყველა ნაბიჯი ჩანს.",
     step3Title: "ერთი არჩევანი, მიზეზით", step3Text: "ფასი, მაღაზია და რატომ შეესაბამება — შემდეგ დააზუსტეთ ჩატში: „უფრო იაფი?“, „მხოლოდ MSI“.",
-    browseCatalog: "კატალოგი", askAgent: "ჰკითხეთ აგენტს", history: "ისტორია", navLabel: "მთავარი მენიუ", language: "ენა",
+    browseCatalog: "კატალოგი", askAgent: "ჰკითხეთ აგენტს", history: "ისტორია", navLabel: "მთავარი მენიუ", menu: "მენიუ", language: "ენა",
     browseTitle: "კატალოგის დათვალიერება", browseSub: "უბრალო ძიება და ფილტრები — მყისიერად, აგენტის გარეშე.",
     notSure: "არ იცით, რომელი შეესაბამება?",
     filters: "ფილტრები", reset: "გასუფთავება", close: "დახურვა", category: "კატეგორია", all: "ყველა", priceRange: "ფასი, ₾",
@@ -199,6 +200,7 @@ const TEXT = {
       live: (n) => `${n} ფასი შემოწმდა პირდაპირ`, web: (n) => `ინტერნეტი · ნაპოვნია ${n}`,
       webNone: "ინტერნეტი · გამოსადეგი ვერაფერი", noExact: "ზუსტი დამთხვევა არ არის", widened: "ძიება გაფართოვდა",
       fallback: "მარტივი არჩევანი",
+      steps: (n) => `${n} ნაბიჯი`,  // the phone's short line
     },
     working: (s, usual) => `მუშაობს… ${s} წმ · ამ კომპიუტერზე ჩვეულებრივ დაახლოებით ${usual} წმ`,
     workingCloud: (s, usual) => `მუშაობს… ${s} წმ · ჩვეულებრივ დაახლოებით ${usual} წმ`,
@@ -1123,7 +1125,10 @@ function renderTurn(turn, index) {
   summary.setAttribute("aria-expanded", String(turn.open));
   summary.setAttribute("aria-controls", `steps-${index}`);
   if (!turn.running) summary.append(icon(turn.error && !turn.done ? "dash" : "check", `icon${turn.done ? " ok" : ""}`));
-  summary.append(summaryText(turn), icon("chevron-right", "icon chev"));
+  // Two versions of the line: the full one, and "✓ N steps" for phones (app.css picks).
+  const short = turn.running ? summaryText(turn) : t("summary").steps(stepsOf(turn).length);
+  summary.append(el("span", "sum-full", summaryText(turn)), el("span", "sum-short", short),
+                 icon("chevron-right", "icon chev"));
   summary.addEventListener("click", () => { turn.open = !turn.open; updateTurn(turn); });
   head.append(avatar, summary);
   const detail = el("div", "steps-detail");
@@ -1469,6 +1474,7 @@ function setSidebarOpen(open) {
 /** Close whatever is open over the page; refocus=true returns the focus to what opened it. */
 function closeOverlays(refocus = true) {
   const wasOpen = !$("history-drawer").hidden || $("chat-app").classList.contains("side-open") || $("filters-col").classList.contains("open");
+  setNavOpen(false);
   $("history-drawer").hidden = true;
   $("backdrop").hidden = true;
   $("chat-app").classList.remove("side-open");
@@ -1476,6 +1482,12 @@ function closeOverlays(refocus = true) {
   $("filters-col").classList.remove("open");
   $("filters-open").setAttribute("aria-expanded", "false");
   if (refocus && wasOpen && lastFocus) lastFocus.focus();
+}
+
+/** Phones: open or close the header's menu (Browse, History, language). */
+function setNavOpen(open) {
+  document.querySelector(".site-header").classList.toggle("menu-open", open);
+  $("nav-toggle").setAttribute("aria-expanded", String(open));
 }
 
 // ===== Home =====
@@ -1552,7 +1564,10 @@ function bindEvents() {
 
   // Language (header and sidebar), history, sheets.
   document.querySelectorAll(".lang-toggle button").forEach((b) => b.addEventListener("click", () => setLanguage(b.dataset.lang, true)));
-  $("nav-history").addEventListener("click", openHistory);
+  $("nav-history").addEventListener("click", () => { setNavOpen(false); openHistory(); });
+  $("nav-toggle").addEventListener("click", () => setNavOpen($("nav-toggle").getAttribute("aria-expanded") !== "true"));
+  // A click outside the open menu closes it.
+  document.addEventListener("click", (e) => { if (!e.target.closest(".site-header")) setNavOpen(false); });
   $("drawer-close").addEventListener("click", () => closeOverlays());
   $("drawer-clear").addEventListener("click", clearHistory);
   $("backdrop").addEventListener("click", () => closeOverlays());

@@ -1,6 +1,6 @@
 <!doctype html>
 <!--
-  The parts finder page (docs/redesign-spec.md). One HTML file for three screens:
+  The ARI page (docs/redesign-spec.md). One HTML file for three screens:
     Home     /                big search, example queries, how it works
     Chat     /?q=... /?c=...  the agent's answers as a conversation (q starts one, c is a
                               stored one), with the conversations in a sidebar
@@ -15,7 +15,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Parts finder</title>
+  <title>ARI</title>
   <meta name="color-scheme" content="light">
   <link rel="stylesheet" href="/static/app.css">
   <script src="/static/app.js" defer></script>
@@ -50,7 +50,7 @@
     <div class="header-inner">
       <a class="logo" href="/" data-nav>
         <span class="logo-mark" aria-hidden="true"><svg class="icon"><use href="#i-chip"/></svg></span>
-        <span class="logo-text" data-i18n="title">Parts finder</span>
+        <span class="logo-text" data-i18n="title">ARI</span>
       </a>
       <form class="search header-search only-browse" id="header-search" role="search">
         <label for="hq" class="visually-hidden" data-i18n="searchLabel">What do you need?</label>
@@ -66,7 +66,12 @@
               aria-controls="filters-col" aria-expanded="false" data-i18n-aria="filters">
         <svg class="icon" aria-hidden="true"><use href="#i-sliders"/></svg>
       </button>
-      <nav class="nav" data-i18n-aria="navLabel">
+      <!-- Phones: the nav (Browse, History, language) folds into this menu -->
+      <button type="button" class="icon-btn nav-toggle" id="nav-toggle"
+              aria-controls="site-nav" aria-expanded="false" data-i18n-aria="menu">
+        <svg class="icon" aria-hidden="true"><use href="#i-menu"/></svg>
+      </button>
+      <nav class="nav" id="site-nav" data-i18n-aria="navLabel">
         <a class="nav-link only-home" href="/browse" data-nav id="nav-browse">
           <svg class="icon" aria-hidden="true"><use href="#i-grid"/></svg>
           <span class="nav-label" data-i18n="browseCatalog">Browse catalog</span>
@@ -218,7 +223,7 @@
         <div class="side-top">
           <a class="logo" href="/" data-nav>
             <span class="logo-mark" aria-hidden="true"><svg class="icon"><use href="#i-chip"/></svg></span>
-            <span class="logo-text" data-i18n="title">Parts finder</span>
+            <span class="logo-text" data-i18n="title">ARI</span>
           </a>
           <button type="button" class="icon-btn ghost sheet-only" id="menu-close" data-i18n-aria="close">
             <svg class="icon" aria-hidden="true"><use href="#i-x"/></svg>
