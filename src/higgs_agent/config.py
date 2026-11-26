@@ -30,7 +30,23 @@ load_dotenv()
 os.environ.setdefault("LANGSMITH_TRACING", "false")
 
 # ===== Paths =====
-ROOT = Path(__file__).resolve().parents[2]  # src/higgs_agent/config.py -> repo root
+
+
+def _find_root() -> Path:
+    """The repo root (config/, seed/, data/): HIGGS_ROOT if set; else two folders above
+    this file (src/higgs_agent/config.py, an editable install or a checkout); else the
+    current folder. The last case is a plain `pip install .` (Render, 2026-11-26): the code
+    then lives in site-packages, two folders above it is the Python library folder, and
+    the server would have opened an empty catalog there ("0 found" for everything)."""
+    if os.getenv("HIGGS_ROOT"):
+        return Path(os.environ["HIGGS_ROOT"]).resolve()
+    beside = Path(__file__).resolve().parents[2]
+    if (beside / "config" / "stores.yaml").exists():
+        return beside
+    return Path.cwd()  # Render starts the server in the repo folder
+
+
+ROOT = _find_root()
 # HIGGS_DATA_DIR moves the data folder (catalog, caches, thumbnails); unset = data/ in the
 # repo. Used to try the hosted setup (Render) on a copy without touching data/.
 DATA_DIR = Path(os.getenv("HIGGS_DATA_DIR") or ROOT / "data")  # gitignored

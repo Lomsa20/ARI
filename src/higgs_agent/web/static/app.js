@@ -131,6 +131,7 @@ const TEXT = {
       thinking: "Thinking…",
       picked: "Picked",
       fallback: "Picked (simple pick: the AI took too long)",
+      fallbackError: "Picked (simple pick: the AI service didn’t answer)",
     },
     historyEmpty: "No conversations yet.", clearConfirm: "Delete every conversation?",
     deleteEntry: "Delete this conversation",
@@ -249,6 +250,7 @@ const TEXT = {
       thinking: "ფიქრობს…",
       picked: "არჩეულია",
       fallback: "არჩეულია (მარტივი არჩევანი: AI-მ ძალიან დიდხანს იფიქრა)",
+      fallbackError: "არჩეულია (მარტივი არჩევანი: AI სერვისმა არ უპასუხა)",
     },
     historyEmpty: "საუბრები ჯერ არ არის.", clearConfirm: "წავშალოთ ყველა საუბარი?",
     deleteEntry: "ამ საუბრის წაშლა",
@@ -989,7 +991,7 @@ function streamTurn(url, turn) {
     turn.pending = turn.pending.filter((p) => p.n !== d.n);
     turn.trace.tools.push({ name: d.name, by: d.by, status: d.status, detail: d.detail });
   });
-  on("fallback", () => { turn.trace.fallback = true; });
+  on("fallback", (d) => { turn.trace.fallback = d.code || true; });
   on("ai_done", (d) => {
     if (meta && d.ai_seconds) meta.ai_seconds = d.ai_seconds;
     turn.done = d;
@@ -1194,7 +1196,8 @@ function stepsOf(turn) {
   for (const p of turn.pending) {
     steps.push({ text: p.name === "search_web" ? f.webRunning : p.name === "check_price" ? f.priceRunning(hostOf(p.args.url)) : f.againRunning, state: "running" });
   }
-  if (turn.done) steps.push({ text: trace.fallback ? f.fallback : f.picked, state: "ok" });
+  const simple = trace.fallback === "model_error" ? f.fallbackError : f.fallback;
+  if (turn.done) steps.push({ text: trace.fallback ? simple : f.picked, state: "ok" });
   else if (turn.running && trace.live && !turn.pending.length) steps.push({ text: f.thinking, state: "running" });
   return steps;
 }

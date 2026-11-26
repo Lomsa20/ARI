@@ -337,6 +337,7 @@ def create_app(
     suggestions accepted per day."""
     times = pick_times or PickTimes()
     limits = limits or Limits()
+    log_to_console()
     app = FastAPI(title="ARI", docs_url=None, redoc_url=None)
     app.add_middleware(GuestSession)  # request.state.session: the browser's guest session
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
@@ -719,6 +720,11 @@ def create_app(
                         if history_id:  # the answer (and the whole turn) go into the history
                             history.set_result(connect(), history_id, data["text"], data)
                     yield _event(name, data)
+            if trace["fallback"] == "model_error" and not web_searched:
+                # The model never answered, so it couldn't ask for the web: the code rule
+                # decides instead (web results only when the catalog has no good match).
+                async for event in _web_fallback(q, filters, sort):
+                    yield event
         except Exception as e:  # noqa: BLE001 - Ollama down / model missing: say so
             # The details stay in the server's log; the page gets a code and words it
             # chose itself (an exception's text can name hosts, paths or keys' names).
@@ -855,6 +861,21 @@ def create_app(
     return app
 
 
+def log_to_console() -> None:
+    """Send this app's log lines (INFO and up) to the console, when nothing has set up
+    logging: started by uvicorn directly (Render), only uvicorn's own loggers print, so
+    "agent model failed: ..." never reached Render's log. `higgs web` sets up logging
+    itself (cli.py: data/logs/higgs.log and the console), and tests capture logs."""
+    if logging.getLogger().handlers:
+        return  # already set up (the CLI, pytest)
+    handler = logging.StreamHandler()  # stderr: Render's log shows it
+    handler.setFormatter(logging.Formatter("%(levelname)s %(name)s: %(message)s"))
+    package = logging.getLogger("higgs_agent")
+    if not package.handlers:
+        package.addHandler(handler)
+        package.setLevel(logging.INFO)
+
+
 def page_params(
     q: str,
     category: list[str],
@@ -891,7 +912,7 @@ def trace_step(trace: dict[str, Any], name: str, data: dict[str, Any]) -> None:
     elif name == "tool_done":
         trace["tools"].append({k: data[k] for k in ("name", "by", "status", "detail")})
     elif name == "fallback":
-        trace["fallback"] = True
+        trace["fallback"] = data.get("code") or True  # "time_limit" or "model_error"
 
 
 def product_json(product: Product, thumb: dict[str, str] | None) -> dict[str, Any]:

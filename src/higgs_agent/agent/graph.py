@@ -710,6 +710,7 @@ async def run_agent(
     task = asyncio.create_task(pump())
     deadline = time.monotonic() + time_limit
     stop: str | None = None
+    model_failed = False  # the model itself errored (Gemini 503, Ollama down): don't call it again
     answered: Answer | None = None
     try:
         while True:
@@ -730,7 +731,12 @@ async def run_agent(
                 stop = value
                 break
             else:
-                raise value
+                # The model (or a node) raised: Gemini busy (503), a rejected key, Ollama
+                # down. The person still gets an answer: the fixed pipeline below picks from
+                # the catalog results code already has. The reason goes to the server's log.
+                log.warning("agent model failed: %s: %s", type(value).__name__, value)
+                stop, model_failed = f"the model failed ({type(value).__name__})", True
+                break
     finally:
         task.cancel()  # stops the model if it is still thinking (a new search, the limit)
 
@@ -747,7 +753,7 @@ async def run_agent(
         products = [_with_live(f.product, by_url) for f in found]
         picked = (
             await structured_pick_async(llm, request, products, [f.stores for f in found])
-            if products
+            if products and not model_failed  # a model that just failed isn't asked again
             else None
         )
         if picked is not None and picked.index is not None:

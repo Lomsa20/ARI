@@ -181,9 +181,10 @@ def test_stream_agent_web_search_fills_the_web_section(shop):
 
 
 def test_stream_without_the_model_reports_it_and_uses_the_code_rule(shop):
-    """Ollama down: ai_error with a generic code (the details only in the server's log,
-    security review item 7), then the code's own rule decides about the web (only when
-    the catalog has no good match). Never a broken page."""
+    """Ollama down (or Gemini busy): the person still gets an answer, a code pick marked
+    "simple pick" (fallback code model_error; the details only in the server's log), and
+    the code's own rule decides about the web (only when the catalog has no good match).
+    Never a broken page."""
 
     def failing(query, conn=None, **_):
         """Fail like ddgs when every search engine refuses."""
@@ -191,10 +192,10 @@ def test_stream_without_the_model_reports_it_and_uses_the_code_rule(shop):
 
     c = client(shop, llm=FailingChat(), web=failing)
     stream = dict(events(c.get("/api/stream", params={"q": "qqqzzz"}).text))
-    assert stream["ai_error"] == {"code": "ai_unavailable"}
+    assert stream["fallback"] == {"code": "model_error"} and "ai_error" not in stream
     assert stream["web"] == {"status": "unavailable", "code": "web_unavailable"}
     stream = dict(events(c.get("/api/stream", params={"q": "RTX 5060"}).text))
-    assert "ai_error" in stream and "web" not in stream
+    assert stream["ai_done"]["pick"]["name"] and "web" not in stream  # a code pick
 
 
 def test_stream_with_the_ai_off_uses_the_code_rule(shop):

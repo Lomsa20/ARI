@@ -3,8 +3,11 @@ Ollama, no data/thumbs). No network and no model: Gemini is never called, the fa
 arguments are captured instead, and the environment is set per test."""
 
 import json
+import os
+import shutil
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 from test_agent import gpus  # noqa: F401 - the GPU catalog fixture
@@ -243,3 +246,20 @@ def test_when_the_model_fails_code_picks_a_real_match(monkeypatch, catalog, gpus
     assert any(e["type"] == "fallback" for e in events)
     assert answer.product is not None and answer.reason != "none_fits"
     assert "RTX 5060" in answer.text
+
+
+def test_an_installed_copy_finds_the_repo_from_the_current_folder(tmp_path):
+    """A plain `pip install .` (Render, 2026-11-26) puts the code in site-packages, where
+    "two folders up" isn't the repo: the server then opened an empty catalog ("0 found").
+    Started in the repo folder, an installed copy finds config/ and data/ there."""
+    site = tmp_path / "lib" / "python3" / "site-packages"
+    shutil.copytree(Path(config.__file__).parent, site / "higgs_agent")
+    code = (
+        "import sys; sys.path.insert(0, sys.argv[1]); import higgs_agent.config as c; "
+        "print(c.ROOT); print(c.STORES_FILE.exists())"
+    )
+    env = {k: v for k, v in os.environ.items() if k not in ("HIGGS_ROOT", "HIGGS_DATA_DIR")}
+    run = subprocess.run([sys.executable, "-c", code, str(site)], cwd=config.ROOT, env=env,
+                         check=True, capture_output=True, text=True, timeout=60)  # fmt: skip
+    root, found = run.stdout.split()
+    assert Path(root) == config.ROOT and found == "True"

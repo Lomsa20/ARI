@@ -213,11 +213,13 @@ def test_the_page_namespaces_threads_by_session(shop, monkeypatch):  # noqa: F81
 
 # ===== 7. Generic error codes =====
 def test_errors_reach_the_browser_as_codes_only(shop):  # noqa: F811
-    """The model's failure is "ai_unavailable" (details in the log only); a failed tool's
-    error text and a fallback's reason never reach the page."""
+    """The model's failure becomes a code pick with fallback code "model_error" (details
+    in the log only); a failed tool's error text and a fallback's reason never reach the
+    page."""
     c = app_client(shop, llm=FailingChat())
     body = c.get("/api/chat", params={"thread": "t", "message": "RTX 5060"}).text
-    assert dict(events(body))["ai_error"] == {"code": "ai_unavailable"}
+    stream = dict(events(body))
+    assert stream["fallback"] == {"code": "model_error"} and stream["ai_done"]["pick"]
     assert "refused" not in body  # the ConnectionError's text
     failed = {"type": "tool_done", "n": 1, "name": "check_price", "by": "model",
               "status": "failed", "seconds": 1.0, "found": [],
