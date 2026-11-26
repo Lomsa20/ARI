@@ -339,7 +339,9 @@ A second agent that grows the catalog: discover -> qualify -> learn (a recipe pe
 - **Real runs (2026-11-26):**
   - pcshop.ge: 35 s, JSON-LD, 0 model calls, pattern `/shop/<slug>` covers 100% of 4,111 URLs, search `?post_type=product&lang=en&s=`.
   - pclion.ge: 1 model call, 5/5 valid. Against the hand-written selectors: name 5/5, price 5/5, image 1/5 (the same photo at 500 px instead of 1,400 px), availability 0/5 (the model took the sold-out text as in stock).
-  - **To fix later:** `docs/scout-todo.md` (pclion availability and image, itworks.ge's 457/1,888 unknown stock).
+  - veli.store: broken. Its product pages serve a maintenance page (fresh request, 2026-11-26 12:23) while the home page works. No usable sitemap; the 150-page crawl took category listings for products; the model, shown a category page, answered with text, which code rejected as invalid CSS (2 calls, 11 min). Recorded, not forced (the user's instruction).
+  - Learn's crawl is capped at 150 pages (`LEARN_CRAWL_BUDGET`; the scraper's 2,000 would take over an hour at 2 s), and skipped when the home page is an empty JavaScript shell (`javascript_shell`).
+  - **To fix later:** `docs/scout-todo.md` (pclion availability and image, itworks.ge's 457/1,888 unknown stock, veli.store after its maintenance; Learn should recognize maintenance pages and keep listing pages from the model).
 
 ## LLM usage (`config.py`)
 
