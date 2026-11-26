@@ -4,6 +4,9 @@
 !.env.example
 api_key.py
 
+# Claude Code's personal settings (permissions); .claude/settings.json is shared
+.claude/settings.local.json
+
 # Python
 __pycache__/
 *.py[cod]
@@ -14,8 +17,28 @@ venv/
 .ruff_cache/
 .mypy_cache/
 
-# Data (catalog, vector index, raw HTML cache)
+# Data: catalog.db (+ -wal/-shm), the raw page cache (RAW_DIR = data/raw), the vector
+# index (data/chroma), thumbnails (data/thumbs), logs, rates
 data/
+
+# Catalog copies and backups anywhere else in the tree
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.db.bak
+*.sqlite
+*.sqlite3
+*.bak
+
+# Test output and coverage (pytest's cache is above)
+htmlcov/
+.coverage
+.coverage.*
+coverage.xml
+test-results/
+geckodriver.log
+*.log
 
 # Editors / OS
 .vscode/
