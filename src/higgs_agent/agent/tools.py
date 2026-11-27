@@ -289,14 +289,15 @@ def search_catalog(
 ) -> Outcome:
     """The hybrid search with the model's query, budget and category.
 
-    The web page's filters stay in force; the model's budget can only lower them. A
+    The web page's filters stay in force, and the budget is the user's, read by code
+    from this turn's request (base_filters): the model's max_price is not used. In a
+    chat the model remembered an earlier "under 400" and sent it after the user had
+    raised the budget to 1000 (2026-11-27). A
     category the model guessed wrong would hide real matches, so when it leaves fewer
     than ENOUGH_MATCHES good matches the search runs again without it, and the better
     result is kept. Lists the first AI_PRODUCTS cards (one per product, cheapest store).
     """
-    filters = replace(toolbox.base_filters)
-    if args.max_price is not None:
-        filters.max_price = min(filters.max_price or args.max_price, args.max_price)
+    filters = replace(toolbox.base_filters)  # args.max_price is ignored (docstring)
     if args.category and not filters.categories:  # the page's own category filter wins
         filters.categories = [args.category]
     result, cards = toolbox.search(args.query, filters)

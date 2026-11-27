@@ -490,6 +490,40 @@ a.history-open { color: var(--ink); text-decoration: none; }
 .suggest-row .field { flex: 1; min-width: 0; }
 .status-line.error, .note.error { color: #B42318; }
 
+/* ===== Pop-up messages (toast() in app.js) ===== */
+.toasts {
+  position: fixed; left: 50%; bottom: 24px; z-index: 60; transform: translateX(-50%);
+  display: flex; flex-direction: column; align-items: center; gap: 10px;
+  width: min(520px, calc(100vw - 32px)); pointer-events: none;
+}
+.toast {
+  position: relative; overflow: hidden; pointer-events: auto; cursor: pointer;
+  display: flex; align-items: center; gap: 14px; width: 100%;
+  padding: 14px 20px 16px; border-radius: 14px; color: #fff;
+  font-size: 15px; line-height: 1.4; box-shadow: var(--shadow-pop);
+  animation: toast-in 0.2s ease-out;
+}
+.toast-info { background: #2F63D6; }
+.toast-success { background: #15803D; }
+.toast-error { background: #C2362F; }
+.toast-icon {
+  flex: none; width: 30px; height: 30px; border-radius: 50%;
+  display: grid; place-items: center; background: #fff;
+}
+.toast-info .toast-icon { color: #2F63D6; }
+.toast-success .toast-icon { color: #15803D; }
+.toast-error .toast-icon { color: #C2362F; }
+.toast-icon .icon { width: 18px; height: 18px; stroke-width: 3; }
+/* The bar runs out over the toast's lifetime (--toast-ms, set by toast()). */
+.toast-bar {
+  position: absolute; left: 0; bottom: 0; height: 4px; width: 100%;
+  background: rgba(255, 255, 255, 0.55); transform-origin: left;
+  animation: toast-bar var(--toast-ms, 6000ms) linear forwards;
+}
+@keyframes toast-in { from { transform: translateY(8px); } }  /* never from opacity 0: a paused animation would hide it */
+@keyframes toast-bar { to { transform: scaleX(0); } }
+@media (prefers-reduced-motion: reduce) { .toast, .toast-bar { animation: none; } }
+
 /* ===================================================================== */
 /* ===== Home ===== */
 .home { max-width: var(--content); margin: 0 auto; padding: 72px var(--gutter) 88px; }

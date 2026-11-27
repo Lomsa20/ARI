@@ -119,6 +119,7 @@ _SYMBOL = {"GEL": "₾", "USD": "$", "EUR": "€"}
 # Words before the amount, and what they mean.
 _CUES = (
     r"under|below|less than|cheaper than|max(?:imum)?|up to|at most|within|budget(?: of)?|"
+    r"(?:i )?have|i've got|ბიუჯეტი|"  # "i have 1000" (chat drops "i" as a filler word)
     r"for|around|about|approximately|approx\.?|roughly|~|<=?|მაქსიმუმ|დაახლოებით|დაახ\.?|"
     r"მდე"
 )

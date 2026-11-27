@@ -136,7 +136,7 @@ const TEXT = {
     historyEmpty: "No conversations yet.", clearConfirm: "Delete every conversation?",
     deleteEntry: "Delete this conversation",
     suggestStatus: {
-      queued: (d) => `Thanks! ${d} is queued. We check robots.txt, bot protection and product data before adding it.`,
+      queued: (d) => `Thanks! ${d} will be reviewed: we check it is a tech store that allows automated access and lists prices in GEL.`,
       known: (d) => `${d} is already in our store list.`,
       already_queued: (d) => `${d} is already waiting to be checked.`,
       invalid: () => "That doesn’t look like a website address. Example: newshop.ge",
@@ -255,7 +255,7 @@ const TEXT = {
     historyEmpty: "საუბრები ჯერ არ არის.", clearConfirm: "წავშალოთ ყველა საუბარი?",
     deleteEntry: "ამ საუბრის წაშლა",
     suggestStatus: {
-      queued: (d) => `გმადლობთ! ${d} რიგშია. დამატებამდე შევამოწმებთ robots.txt-ს, ბოტებისგან დაცვას და პროდუქტების მონაცემებს.`,
+      queued: (d) => `გმადლობთ! ${d} განხილვის რიგშია: შევამოწმებთ, რომ ტექნიკის მაღაზიაა, ავტომატურ წვდომას იძლევა და ფასები ლარშია.`,
       known: (d) => `${d} უკვე ჩვენს სიაშია.`,
       already_queued: (d) => `${d} უკვე ელოდება შემოწმებას.`,
       invalid: () => "ეს ვებგვერდის მისამართს არ ჰგავს. მაგალითად: newshop.ge",
@@ -670,7 +670,8 @@ function renderFilters(params = new URLSearchParams(location.search)) {
   $("more-categories").hidden = true;
 
   const chosenStores = params.getAll("store");
-  const stores = meta.stores;
+  // Alphabetical, so a store is easy to find (the counts stay beside the names).
+  const stores = [...meta.stores].sort((a, b) => a.domain.localeCompare(b.domain));
   const storeLimit = showAll.stores ? stores.length : PAGE_TOP;
   const shownStores = stores.filter((s, i) => i < storeLimit || chosenStores.includes(s.domain));
   $("store-options").replaceChildren(...shownStores.map((s) => {
@@ -1522,10 +1523,28 @@ async function suggestStore(event) {
     result = { status: "error" };
   }
   const message = t("suggestStatus")[result.status] || t("suggestStatus").error;
-  const status = $("suggest-status");
-  status.textContent = message(result.domain || domain);
-  status.classList.toggle("error", ["invalid", "error", "limit"].includes(result.status));
+  // A pop-up says what happens next: blue = it will be reviewed (or already is), green =
+  // already one of our stores, red = not sent.
+  const kind = { queued: "info", already_queued: "info", known: "success" }[result.status] || "error";
+  toast(message(result.domain || domain), kind);
   if (result.status === "queued") $("suggest-domain").value = "";
+}
+
+/** A pop-up message at the bottom of the screen (info, success or error): an icon, the
+    text and a bar that runs out before it closes (TOAST_MS; a click closes it at once).
+    Read out by screen readers (role="status"; errors role="alert"). */
+const TOAST_MS = 6000;
+function toast(text, kind = "info") {
+  const box = el("div", `toast toast-${kind}`);
+  box.setAttribute("role", kind === "error" ? "alert" : "status");
+  box.style.setProperty("--toast-ms", `${TOAST_MS}ms`);
+  const mark = el("span", "toast-icon");
+  mark.append(icon({ info: "info", success: "check", error: "x" }[kind]));
+  box.append(mark, el("span", "toast-text", text), el("span", "toast-bar"));
+  const close = () => box.remove();
+  box.addEventListener("click", close);
+  $("toasts").append(box);
+  setTimeout(close, TOAST_MS);
 }
 
 // ===== Events =====

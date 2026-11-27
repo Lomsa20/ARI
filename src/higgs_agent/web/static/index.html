@@ -30,6 +30,7 @@
     <symbol id="i-chat" viewBox="0 0 24 24"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/></symbol>
     <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 12h3M11 12h9M4 17h11M19 17h1"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="17" r="2"/></symbol>
     <symbol id="i-external" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><path d="M12 11v6M12 7.5h.01"/></symbol>
     <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
     <symbol id="i-dash" viewBox="0 0 24 24"><path d="M6 12h12"/></symbol>
     <symbol id="i-arrow-up" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
@@ -44,6 +45,8 @@
   </svg>
 
   <a class="skip-link" href="#main" data-i18n="skip">Skip to content</a>
+  <!-- Pop-up messages (toast() in app.js), e.g. after suggesting a store -->
+  <div class="toasts" id="toasts"></div>
 
   <!-- ===== Header (Home and Browse): logo, compact search (Browse), nav, language ===== -->
   <header class="site-header">
@@ -289,7 +292,7 @@
           <input class="field" id="suggest-domain" type="text" placeholder="newshop.ge" autocomplete="off" spellcheck="false">
           <button type="submit" class="btn" data-i18n="suggest">Suggest</button>
         </div>
-        <p class="status-line" id="suggest-status" aria-live="polite"></p>
+
       </form>
     </div>
   </footer>

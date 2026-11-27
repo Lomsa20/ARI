@@ -97,6 +97,7 @@ from higgs_agent.ai_pick import (
 from higgs_agent.catalog.models import Product
 from higgs_agent.config import AGENT_LOCAL, AGENT_LOOP_S
 from higgs_agent.search import budget as budget_rule
+from higgs_agent.search.hybrid import BUDGET_FLOOR
 from higgs_agent.search.keyword import parse_request
 
 log = logging.getLogger(__name__)
@@ -636,7 +637,13 @@ async def run_agent(
         touch_thread(thread)  # bounded memory (MAX_THREADS, THREAD_IDLE_S)
     limit = parse_request(request).max_price
     if limit is not None and toolbox.base_filters.max_price is None:
-        toolbox = replace(toolbox, base_filters=replace(toolbox.base_filters, max_price=limit))
+        # The budget range X/2 to X (search/hybrid.py BUDGET_FLOOR), here too: the model's
+        # own search queries usually leave the budget words out.
+        floor = None if parse_request(request).wants_cheap else limit * BUDGET_FLOOR
+        if toolbox.base_filters.min_price is not None:
+            floor = toolbox.base_filters.min_price  # the page's own "from" price wins
+        toolbox = replace(toolbox, base_filters=replace(
+            toolbox.base_filters, max_price=limit, min_price=floor))  # fmt: skip
 
     # ----- Step 1 (code): the catalog search -----
     started = time.monotonic()

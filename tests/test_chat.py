@@ -287,3 +287,25 @@ def test_conversations_keep_each_turn_and_continue_after_a_restart(app_client, c
     )
     assert dict(turn)["request"]["text"] == "RTX 5060 under 1648 GEL"
     assert app_client.delete(f"/api/conversations/{other}").json() == {"deleted": 2}
+
+
+def test_a_raised_budget_replaces_the_remembered_one(catalog, gpus):  # noqa: F811
+    """ "under 400" then "under 1000": the search uses 1000 (and its floor, 500). The
+    model remembered 400 from the earlier turn and sent it as search_catalog's max_price;
+    the user's budget comes from code only, so that is ignored. "i have 1000" is a new
+    budget too (2026-11-27)."""
+    from dataclasses import replace
+
+    from higgs_agent.agent.tools import SearchCatalog, search_catalog
+    from higgs_agent.search.keyword import Filters
+
+    assert merge_request(Memory("iphone under 400", 350.0), "under 1000") == "iphone under 1000"
+    assert "400" not in merge_request(Memory("mouse under 400", 350.0), "i have 1000")
+    box = toolbox(catalog)
+    seen = []
+    real = box.search
+    box = replace(box, base_filters=Filters(max_price=1000, min_price=500),
+                  search=lambda q, f: seen.append(f) or real(q, f))  # fmt: skip
+    facts = {"found": [], "checks": {}, "good_matches": None, "max_price": None, "web_used": False}
+    search_catalog(SearchCatalog(query="RTX 5060", max_price=400), facts, box, 1)
+    assert (seen[0].max_price, seen[0].min_price) == (1000, 500)
