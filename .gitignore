@@ -44,3 +44,8 @@ geckodriver.log
 .vscode/
 .idea/
 .DS_Store
+
+# Claude Code skills installed locally (rederive); not part of the project
+.agents/
+.claude/skills/
+skills-lock.json
