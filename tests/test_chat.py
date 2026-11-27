@@ -309,3 +309,51 @@ def test_a_raised_budget_replaces_the_remembered_one(catalog, gpus):  # noqa: F8
     facts = {"found": [], "checks": {}, "good_matches": None, "max_price": None, "web_used": False}
     search_catalog(SearchCatalog(query="RTX 5060", max_price=400), facts, box, 1)
     assert (seen[0].max_price, seen[0].min_price) == (1000, 500)
+
+
+class _Says:
+    """A chat model that answers every call with one fixed text (or raises it)."""
+
+    def __init__(self, reply):
+        """reply: the text to answer, or an exception to raise."""
+        self.reply = reply
+
+    async def ainvoke(self, messages):
+        """Like LangChain's ainvoke: an AI message with the text."""
+        from langchain_core.messages import AIMessage
+
+        if isinstance(self.reply, Exception):
+            raise self.reply
+        return AIMessage(self.reply)
+
+
+def test_the_model_rewrites_follow_ups_like_a_person_would():
+    """Follow-ups are rewritten by the model into one standalone request (2026-11-27:
+    "vram must be >8" after "RTX 5060 under 2000" became a RAM search). Code checks the
+    answer: the budget stays unless the user changed it; a failure, JSON or a long text
+    means the code rules decide (merge_request)."""
+    import asyncio
+
+    from higgs_agent.agent.chat import rewrite_request
+
+    memory = Memory("RTX 5060 under 2000 GEL", 1799.0)
+    ask = lambda llm, msg: asyncio.run(rewrite_request(llm, memory, msg))
+    assert ask(_Says("RTX 5060 16GB under 2000 GEL"), "vram must be >8") == (
+        "RTX 5060 16GB under 2000 GEL"
+    )
+    assert ask(_Says("RTX 5060 16GB"), "vram must be >8") == "RTX 5060 16GB under 2000 GEL"
+    assert (
+        ask(_Says("RTX 5060 under 3000 GEL"), "what about under 3000") == "RTX 5060 under 3000 GEL"
+    )
+    assert ask(_Says(ConnectionError("503")), "only MSI") is None
+    assert ask(_Says('{"product": 1}'), "only MSI") is None
+    assert asyncio.run(rewrite_request(_Says("x"), Memory(), "RTX 5060")) is None  # no earlier turn
+
+
+def test_code_rules_keep_the_product_for_specs_and_exclusions():
+    """Without the model: a spec ("v ram must be >8") or "not X" refines the product
+    asked for; it never starts a RAM or CPU search."""
+    memory = Memory("RTX 5060 under 2000 GEL", 1799.0)
+    assert merge_request(memory, "v ram must be >8") == "RTX 5060 under 2000 GEL vram 8"
+    assert "cpus" not in merge_request(memory, "i want rtx5060 not cpus")
+    assert merge_request(memory, "and a 27 inch monitor?") == "27 inch monitor"  # a new topic

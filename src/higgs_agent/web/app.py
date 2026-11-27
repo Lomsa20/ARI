@@ -58,7 +58,13 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from higgs_agent.agent.chat import Memory, constraints, merge_request, thread_memory
+from higgs_agent.agent.chat import (
+    Memory,
+    constraints,
+    merge_request,
+    rewrite_request,
+    thread_memory,
+)
 from higgs_agent.agent.clarify import clarify
 from higgs_agent.agent.graph import AGENT_MAX_TOKENS, MAX_THREAD_CHARS, Answer, run_agent
 from higgs_agent.agent.live import Live, check_live
@@ -791,7 +797,18 @@ def create_app(
         async def turn() -> AsyncIterator[str]:
             """The merged request, then the agent's events."""
             memory = await memory_of(thread, session)
-            merged = exact.strip() if exact else merge_request(memory, message)
+            if exact:
+                merged = exact.strip()
+            else:
+                # Hosted, the model reads the follow-up like a person would (agent/chat.py;
+                # ~1 s on Gemini); code's rules when it can't, and always on the laptop,
+                # where qwen3:8b on the CPU would add ~8 s to every message. Never over
+                # the input cap.
+                rewritten = (
+                    None if AGENT_LOCAL else await rewrite_request(make_llm(), memory, message)
+                )
+                merged = rewritten if rewritten and not too_long(rewritten) else None
+                merged = merged or merge_request(memory, message)
             params = page_params(merged, category, store, min_price, max_price, in_stock, sort)
             row = history.add(connect(), merged, params, kind="chat", thread=thread,
                               message=message, session=session)  # fmt: skip
