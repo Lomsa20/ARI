@@ -70,6 +70,17 @@ def no_vector_index(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def fresh_live_cache():
+    """The live price check's cache (agent/live.py, 15 minutes) is per test: a failed
+    check cached by one test must not become another test's answer."""
+    from higgs_agent.agent import live
+
+    live._cache.clear()
+    yield
+    live._cache.clear()
+
+
+@pytest.fixture(autouse=True)
 def no_sleep(monkeypatch):
     """Rate limits and retry backoff sleep for seconds; tests skip the waiting."""
     monkeypatch.setattr(http.time, "sleep", lambda _seconds: None)

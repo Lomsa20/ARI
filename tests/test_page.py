@@ -255,7 +255,10 @@ def test_chat_steps_cards_and_price_markers(site, browser):
     turn = turn_texts(browser)[0]
     assert turn["summary"].startswith("Searched catalog · 60 found · 5 prices checked live")
     browser.find_element(By.CSS_SELECTOR, ".steps-summary").click()
-    steps = browser.execute_script("return document.querySelector('.steps-detail').innerText")
+    read = "return document.querySelector('.steps-detail').innerText"
+    # The last step ("Picked") can be drawn a moment after the answer: wait for it.
+    wait_for(browser, lambda b: b.execute_script(read).rstrip().endswith("Picked"))
+    steps = browser.execute_script(read)
     assert "5 prices checked live · 1 changed" in steps and steps.rstrip().endswith("Picked")
     bold = browser.execute_script("return document.querySelector('.answer strong').innerText")
     best = browser.execute_script("""
