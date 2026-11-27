@@ -1547,7 +1547,10 @@ function bindEvents() {
   // Browse filters: a change searches again.
   $("filters").addEventListener("change", () => runSearch());
   $("filters").addEventListener("submit", (e) => { e.preventDefault(); runSearch(); });
+  // Reset: a clean start, the whole catalog: the search words go too (keeping them
+  // looked like a page refresh), along with every filter.
   $("reset-filters").addEventListener("click", () => {
+    $("hq").value = "";
     document.querySelectorAll('input[name="category"]').forEach((r) => { r.checked = r.value === ""; });
     document.querySelectorAll('input[name="store"]').forEach((c) => { c.checked = false; });
     $("min-price").value = ""; $("max-price").value = "";

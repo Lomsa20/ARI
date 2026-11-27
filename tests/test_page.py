@@ -461,3 +461,13 @@ def test_photos_sit_on_a_white_tile_without_effects(site, browser):
     assert style["bg"] == "rgb(255, 255, 255)" and style["pad"] != "0px"
     assert style["fit"] == "contain" and style["blend"] == "normal"
     assert style["filter"] == "none" and style["opacity"] == style["io"] == "1"
+
+
+def test_reset_clears_the_search_and_shows_the_whole_catalog(site, browser):
+    """Reset clears the search words as well as the filters: the whole catalog again."""
+    browser.set_window_size(1280, 1000)
+    browser.get(f"{site}/browse?q=HDMI")
+    wait_for(browser, lambda b: names(b))
+    browser.find_element(By.ID, "reset-filters").click()
+    wait_for(browser, lambda b: "q=" not in b.current_url and len(names(b)) > 3)
+    assert browser.find_element(By.ID, "hq").get_attribute("value") == ""
