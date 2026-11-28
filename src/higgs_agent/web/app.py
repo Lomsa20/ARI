@@ -57,6 +57,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
+from starlette.datastructures import MutableHeaders
 
 from higgs_agent.agent.chat import (
     Memory,
@@ -346,6 +347,8 @@ def create_app(
     log_to_console()
     app = FastAPI(title="ARI", docs_url=None, redoc_url=None)
     app.add_middleware(GuestSession)  # request.state.session: the browser's guest session
+
+    app.add_middleware(CacheRules)  # Cache-Control for browsers and Cloudflare
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
     # Product thumbnails made by `higgs thumbs` (catalog/images.py): local, so the page
     # shows pictures without calling the stores and works offline.
@@ -878,6 +881,45 @@ def create_app(
         return {"status": "queued" if added else "already_queued", "domain": domain}
 
     return app
+
+
+class CacheRules:
+    """ASGI middleware: Cache-Control headers for browsers and Cloudflare (2026-11-28).
+    Fonts never change: kept a year. The page, app.js and app.css change with each
+    deploy: "no-cache" (the browser asks every time and gets "not modified" when nothing
+    changed), so a new version shows at once, not hours later from Cloudflare's copy. The
+    API: "no-store" (answers differ per visitor and per minute). Plain ASGI, like
+    GuestSession, so streamed answers pass through untouched."""
+
+    def __init__(self, app) -> None:
+        """app: the ASGI app it wraps."""
+        self.app = app
+
+    @staticmethod
+    def rule(path: str) -> str | None:
+        """The Cache-Control value for a path, or None to leave the response as it is."""
+        if path.startswith("/static/fonts/"):
+            return "public, max-age=31536000, immutable"
+        if path.startswith("/api/"):
+            return "no-store"
+        if path.startswith("/static/") or path in ("/", "/browse"):
+            return "no-cache"
+        return None
+
+    async def __call__(self, scope, receive, send) -> None:
+        """Set the header on the response's first message (status and headers)."""
+        value = self.rule(scope.get("path", "")) if scope["type"] == "http" else None
+        if value is None:
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_rule(message) -> None:
+            """Replace any Cache-Control the endpoint set."""
+            if message["type"] == "http.response.start":
+                MutableHeaders(scope=message)["cache-control"] = value
+            await send(message)
+
+        await self.app(scope, receive, send_with_rule)
 
 
 def log_to_console() -> None:

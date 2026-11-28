@@ -252,3 +252,37 @@ def test_the_agent_loop_limit_depends_on_the_provider():
     base = {k: v for k, v in os.environ.items() if k != "LLM_PROVIDER"}
     assert run(base) == "60"
     assert run({**base, "LLM_PROVIDER": "google_genai"}) == "45"
+
+
+def test_behind_cloudflare_the_visitor_is_cf_connecting_ip_only_from_cloudflare():
+    """Cloudflare in front of Render: the proxy's last X-Forwarded-For entry is a
+    Cloudflare server (shared by many visitors), so the visitor is CF-Connecting-IP; but
+    only when that server is in Cloudflare's ranges, or anyone calling Render directly
+    could make up an address for a fresh rate limit."""
+
+    class Fake:
+        """A request with headers and a peer."""
+
+        def __init__(self, headers):
+            self.headers = headers
+            self.client = type("Peer", (), {"host": "10.0.0.1"})()
+
+    via_cf = {"x-forwarded-for": "203.0.113.7, 172.70.1.2", "cf-connecting-ip": "203.0.113.7"}
+    assert client_ip(Fake(via_cf)) == "203.0.113.7"
+    forged = {"x-forwarded-for": "198.51.100.9", "cf-connecting-ip": "1.2.3.4"}
+    assert client_ip(Fake(forged)) == "198.51.100.9"  # not from Cloudflare: header ignored
+    v6 = {"x-forwarded-for": "2606:4700::1", "cf-connecting-ip": "2001:db8::5"}
+    assert client_ip(Fake(v6)) == "2001:db8::5"
+
+
+def test_cache_headers_for_cloudflare(shop):  # noqa: F811
+    """Fonts are kept a year; the page and its script are revalidated on every visit
+    (a deploy shows at once); API answers are never stored."""
+    c = app_client(shop)
+    assert c.get("/").headers["cache-control"] == "no-cache"
+    assert c.get("/static/app.js").headers["cache-control"] == "no-cache"
+    font = c.get("/static/fonts/inter-latin.woff2").headers["cache-control"]
+    assert "immutable" in font
+    assert c.get("/api/meta").headers["cache-control"] == "no-store"
+    stream = c.get("/api/chat", params={"thread": "t", "message": "RTX 5060"})
+    assert stream.headers["cache-control"] == "no-store" and "event: done" in stream.text

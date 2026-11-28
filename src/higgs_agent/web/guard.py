@@ -18,11 +18,18 @@ client's address is read from X-Forwarded-For. The proxy appends the address it 
 the last entry is the real one (earlier entries are whatever the client sent, and could
 be forged). Locally (no header) it is the socket's address.
 
+Behind Cloudflare (2026-11-28: Cloudflare proxies the site's domain to Render), that last
+entry is a Cloudflare server, shared by many visitors: then the visitor is Cloudflare's
+CF-Connecting-IP header. It is trusted only when the request really came from one of
+Cloudflare's published address ranges (CLOUDFLARE_RANGES); anyone calling Render
+directly could send a made-up CF-Connecting-IP and get a fresh rate limit each time.
+
 Pipeline position: user interface -> [guard] -> search / agent.
 """
 
 from __future__ import annotations
 
+import ipaddress
 import re
 import secrets
 import threading
@@ -44,14 +51,39 @@ SESSION_DAYS = 180  # how long a browser keeps its guest session
 _SESSION_ID = re.compile(r"^[0-9a-f]{32}$")  # what we hand out: 128 random bits as hex
 
 
+# Cloudflare's addresses (www.cloudflare.com/ips-v4 and /ips-v6, fetched 2026-11-28).
+# They change rarely; if Cloudflare adds a range, visitors behind it share one limit
+# until it is added here (safe: never a way around the limit).
+CLOUDFLARE_RANGES = [ipaddress.ip_network(n) for n in (
+    "173.245.48.0/20", "103.21.244.0/22", "103.22.200.0/22", "103.31.4.0/22",
+    "141.101.64.0/18", "108.162.192.0/18", "190.93.240.0/20", "188.114.96.0/20",
+    "197.234.240.0/22", "198.41.128.0/17", "162.158.0.0/15", "104.16.0.0/13",
+    "104.24.0.0/14", "172.64.0.0/13", "131.0.72.0/22",
+    "2400:cb00::/32", "2606:4700::/32", "2803:f800::/32", "2405:b500::/32",
+    "2405:8100::/32", "2a06:98c0::/29", "2c0f:f248::/32",
+)]  # fmt: skip
+
+
+def from_cloudflare(address: str) -> bool:
+    """Whether an address is one of Cloudflare's servers (CLOUDFLARE_RANGES)."""
+    try:
+        ip = ipaddress.ip_address(address)
+    except ValueError:  # not an address at all
+        return False
+    return any(ip in net for net in CLOUDFLARE_RANGES)
+
+
 def client_ip(request: Request) -> str:
-    """The visitor's address: the last X-Forwarded-For entry (added by Render's proxy),
+    """The visitor's address (module docstring): CF-Connecting-IP when the request came
+    through Cloudflare; else the last X-Forwarded-For entry (added by Render's proxy);
     else the socket's peer (locally)."""
     forwarded = request.headers.get("x-forwarded-for", "")
     hops = [h.strip() for h in forwarded.split(",") if h.strip()]
-    if hops:
-        return hops[-1]
-    return request.client.host if request.client else "unknown"
+    peer = hops[-1] if hops else (request.client.host if request.client else "unknown")
+    visitor = request.headers.get("cf-connecting-ip", "").strip()
+    if visitor and from_cloudflare(peer):
+        return visitor
+    return peer
 
 
 @dataclass

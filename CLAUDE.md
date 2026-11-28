@@ -386,6 +386,7 @@ A second agent that grows the catalog: discover -> qualify -> learn (a recipe pe
 - **Agent memory:** `graph.touch_thread` keeps at most 200 threads and drops threads idle for 1 h (`MEMORY.delete_thread`). A dropped chat continues from its stored turns.
 - **Errors:** the browser gets codes only: `ai_error {code: ai_unavailable}`, `web {status: unavailable, code: web_unavailable}`, `fallback {code: time_limit|model_error}`, and tool details without error texts (`public_detail`). The details go to the server log.
 - **Store suggestions:** at most 20 a day (all visitors, since midnight UTC), else status `limit`.
+- **Cloudflare in front of Render** (2026-11-28, the user's choice): `client_ip` uses `CF-Connecting-IP` only when the request's last hop is in `guard.CLOUDFLARE_RANGES` (Cloudflare's published ranges, fetched 2026-11-28), so a forged header sent straight to onrender.com is ignored. `CacheRules` (ASGI): fonts a year (`immutable`), the page/app.js/app.css `no-cache` (a deploy shows at once), `/api/` `no-store`.
 - **Time limits per provider** (`config`): Gemini 1 retry and 15 s per call (`HOSTED_RETRIES`, `HOSTED_TIMEOUT_S`). The agent loop gets 60 s locally (qwen3:8b on the CPU) and 45 s hosted (`AGENT_LOOP_S`).
 
 ## Dependencies
