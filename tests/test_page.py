@@ -110,8 +110,9 @@ def browser():
     driver.quit()
 
 
-def wait_for(browser, condition, timeout: float = 10):
-    """Wait until `condition(browser)` is truthy; return its value."""
+def wait_for(browser, condition, timeout: float = 20):
+    """Wait until `condition(browser)` is truthy; return its value. 20 s: the first run
+    after a code change (cold Firefox, cold Python caches) sometimes needed more than 10."""
     return WebDriverWait(browser, timeout).until(condition)
 
 

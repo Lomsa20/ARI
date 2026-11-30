@@ -5,7 +5,9 @@
  * Images binding, so the hosted page (Render, which has no data/thumbs/) shows the same
  * small, fast pictures as the laptop.
  *
- *   PUT    /o/<key>             upload an original (Bearer UPLOAD_TOKEN); `higgs push-images`
+ *   PUT    /t/<key>/<w>.webp    upload a ready thumbnail (Bearer UPLOAD_TOKEN); what
+ *                               `higgs push-images` sends since 2026-11-30 (below)
+ *   PUT    /o/<key>             upload an original (Bearer UPLOAD_TOKEN), resized here
  *   DELETE /o/<key>             delete an original and its resized copies (Bearer token)
  *   GET    /img/<key>/<w>.<fmt> a resized copy: w in WIDTHS, fmt webp or avif (public)
  *   GET    /health              "ok" (for a quick check after a deploy)
@@ -16,6 +18,11 @@
  * Cost and abuse limits: only a few fixed widths and two formats exist, so a visitor can't
  * make us pay for endless unique transformations (each one is billed by Images); every
  * resized copy is saved back to R2, so it is made once, not once per cache miss.
+ *
+ * Free plan (2026-11-30): Cloudflare Images includes 5,000 unique resizes a month, and the
+ * catalog has ~38,000 photos. So `higgs push-images` uploads the laptop's finished 160/320
+ * px WebP thumbnails to t/<key>/<w>.webp, which GET /img serves straight from R2: no
+ * resize at all. Without an original in R2 nothing can ever be resized (a 404).
  *
  * Pipeline position: scrape -> catalog (`higgs thumbs`, `higgs push-images`) -> [this
  * Worker] -> the web page's cards.
@@ -29,6 +36,7 @@ export const WIDTHS = [160, 320, 640] as const;
 // Output formats by file extension. Both are what every current browser shows.
 export const FORMATS = { webp: "image/webp", avif: "image/avif" } as const;
 export const MAX_BYTES = 8_000_000; // the same cap as catalog/images.py MAX_BYTES
+const MAX_THUMB_BYTES = 512_000; // a ready thumbnail is ~5-30 KB; anything far bigger isn't one
 const MAX_SIDE = 12_000; // px: bigger "photos" are not product photos (and slow to decode)
 // Formats accepted as originals. SVG is refused: it can carry scripts, and the Images
 // binding doesn't rasterize it with a width/height (info() returns no size for it).
@@ -55,6 +63,11 @@ export default {
 		try {
 			if (parts[0] === "img" && parts.length === 3 && ["GET", "HEAD"].includes(request.method)) {
 				return await serveResized(env, ctx, parts[1], parts[2], request.method === "HEAD");
+			}
+			if (parts[0] === "t" && parts.length === 3) {
+				if (!(await authorized(request, env))) return text("unauthorized", 401);
+				if (request.method === "PUT") return await uploadThumb(request, env, parts[1], parts[2]);
+				return text("method not allowed", 405);
 			}
 			if (parts[0] === "o" && parts.length === 2) {
 				if (!(await authorized(request, env))) return text("unauthorized", 401);
@@ -168,6 +181,41 @@ async function upload(request: Request, env: Env, key: string): Promise<Response
 		{ key, format: info.format, width: info.width, height: info.height, bytes: bytes.byteLength },
 		{ status: 201 },
 	);
+}
+
+/**
+ * Store a ready thumbnail (made on the laptop by `higgs thumbs`) as t/<key>/<w>.webp,
+ * exactly where serveResized looks first, so it is served without any resize.
+ *
+ * Returns 201 with {key, width, bytes}; 400 bad key or width, 411 no length, 413 too
+ * large, 415 not a WebP file. Side effect: one R2 write.
+ */
+async function uploadThumb(
+	request: Request,
+	env: Env,
+	key: string,
+	file: string,
+): Promise<Response> {
+	const match = /^(\d+)\.webp$/.exec(file); // "160.webp" -> 160
+	const width = match ? Number(match[1]) : 0;
+	if (!KEY.test(key) || !(WIDTHS as readonly number[]).includes(width)) {
+		return text("bad key or width", 400);
+	}
+	const declared = Number(request.headers.get("Content-Length") ?? "NaN");
+	if (!Number.isFinite(declared)) return text("length required", 411);
+	if (declared > MAX_THUMB_BYTES) return text("too large", 413);
+	const bytes = new Uint8Array(await request.arrayBuffer());
+	if (bytes.byteLength > MAX_THUMB_BYTES) return text("too large", 413);
+	// A WebP file starts with "RIFF", 4 size bytes, then "WEBP". Checked by hand: the
+	// Images binding's info() is free, but this route must work without it.
+	const ascii = (from: number, to: number) => String.fromCharCode(...bytes.slice(from, to));
+	if (bytes.byteLength < 12 || ascii(0, 4) !== "RIFF" || ascii(8, 12) !== "WEBP") {
+		return text("not a WebP file", 415);
+	}
+	await env.BUCKET.put(`t/${key}/${width}.webp`, bytes, {
+		httpMetadata: { contentType: "image/webp" },
+	});
+	return Response.json({ key, width, bytes: bytes.byteLength }, { status: 201 });
 }
 
 /** Delete original `key` and its resized copies. Returns 204 (also when it didn't exist). */

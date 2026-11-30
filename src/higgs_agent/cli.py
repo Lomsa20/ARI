@@ -8,7 +8,7 @@ Commands so far (more arrive with later milestones):
   coverage    write docs/coverage.md (products per category per store)
   audit       write docs/audit.md (our products vs. each store's sitemap, GPUs too)
   thumbs      download product images as local WebP thumbnails (resumable; nightly)
-  push-images upload product photos to the higgs-images Worker (R2 + Cloudflare Images)
+  push-images upload the photo thumbnails to the higgs-images Worker (Cloudflare R2)
   rates       fetch the National Bank of Georgia's USD/EUR rates (budgets in $ or €)
   reclassify  re-run the category rules over the stored catalog
   classify    let an LLM (local qwen3:8b by default) categorize what is left in "other"
@@ -459,9 +459,10 @@ def push_images(
     ] = None,
     verbose: bool = False,
 ) -> None:
-    """Upload thumbnailed product photos to the higgs-images Worker (workers/images/).
+    """Upload the local photo thumbnails (160/320 px) to the higgs-images Worker (workers/images/).
 
-    The hosted page then shows them resized by Cloudflare Images. Resumable: uploaded
+    The hosted page then shows them from Cloudflare R2, with no resizing in the cloud
+    (free plan limits: workers/images/README.md). Resumable: uploaded
     photos are skipped. Needs IMAGES_BASE_URL and IMAGES_UPLOAD_TOKEN in .env; without
     them it says so and exits normally (the nightly job goes on).
     """

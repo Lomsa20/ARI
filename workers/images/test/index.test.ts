@@ -102,3 +102,38 @@ it("deletes an original with its copies", async () => {
 	expect(await env.BUCKET.head(`o/${KEY}`)).toBeNull();
 	expect((await SELF.fetch(`https://images.test/img/${KEY}/160.webp`)).status).toBe(404);
 });
+
+// A minimal valid WebP header ("RIFF" + size + "WEBP" + a VP8L chunk start): enough for
+// the upload check, which reads only the first 12 bytes.
+const WEBP = new Uint8Array([
+	0x52, 0x49, 0x46, 0x46, 0x1a, 0, 0, 0, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x4c, 0x0d, 0, 0,
+	0, 0x2f, 0, 0, 0, 0x10, 0x07, 0x10, 0x11, 0x11, 0x88, 0x88, 0xfe, 0x07, 0,
+]);
+
+/** PUT a ready thumbnail as t/<key>/<file>. */
+function putThumb(key: string, file: string, body: BodyInit, headers: HeadersInit = AUTH) {
+	return SELF.fetch(`https://images.test/t/${key}/${file}`, { method: "PUT", body, headers });
+}
+
+it("stores ready thumbnails and serves them without resizing", async () => {
+	// The free plan's 5,000 resizes a month can't cover ~38,000 photos: the laptop's
+	// thumbnails are uploaded as they are and served straight from R2 (no original).
+	expect((await putThumb(KEY, "160.webp", WEBP)).status).toBe(201);
+	const served = await SELF.fetch(`https://images.test/img/${KEY}/160.webp`);
+	expect(served.status).toBe(200);
+	expect(served.headers.get("Content-Type")).toBe("image/webp");
+	expect(new Uint8Array(await served.arrayBuffer())).toEqual(WEBP);
+	// Without an original nothing can be resized: another size is a 404, not a resize.
+	expect((await SELF.fetch(`https://images.test/img/${KEY}/640.webp`)).status).toBe(404);
+});
+
+it("checks thumbnail uploads: token, key, width and WebP bytes", async () => {
+	// The same protection as originals: no token, no write; only our sizes and real WebP.
+	const OTHER = "00112233445566ff"; // a key no other test stores (R2 persists across tests)
+	expect((await putThumb(OTHER, "160.webp", WEBP, {})).status).toBe(401);
+	expect((await putThumb("NOT-HEX-KEY-0000", "160.webp", WEBP)).status).toBe(400);
+	expect((await putThumb(OTHER, "161.webp", WEBP)).status).toBe(400);
+	expect((await putThumb(OTHER, "160.webp", PNG_400x200)).status).toBe(415);
+	expect((await putThumb(OTHER, "160.webp", new Uint8Array(600_000))).status).toBe(413);
+	expect(await env.BUCKET.head(`t/${OTHER}/160.webp`)).toBeNull();
+});
