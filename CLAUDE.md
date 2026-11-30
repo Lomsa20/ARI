@@ -153,6 +153,8 @@ Then the store's status is saved in `store_status`, and `docs/stores.md` is rege
 
 **Images** (`catalog/images.py`, `higgs thumbs`, nightly after the scrape): 160/320 px WebP thumbnails in `data/thumbs/<2 hex>/<16 hex>-<size>.webp`, keyed by the image URL; polite (one worker per host); resumable; failures retried up to 3 runs; an image URL or file hash on more than 20 products is a placeholder (no image). A card shows the largest image among its stores (`best_images`); the page serves `/thumbs` locally.
 
+**Cloud photos** (`catalog/cloud_images.py`, `higgs push-images`, `workers/images/`; built 2026-11-30, not yet deployed): the higgs-images Worker (TypeScript, `cf` CLI, `cloudflare.config.ts`) stores originals in R2 (`o/<image_key>`) and serves `/img/<key>/<160|320|640>.<webp|avif>`, resized by the Cloudflare Images binding (scale-down, quality 80) and saved back to R2 (`t/<key>/...`), so each copy is transformed once; only those widths/formats exist (Images bills unique transformations). Uploads: `PUT /o/<key>` with `Authorization: Bearer UPLOAD_TOKEN` (constant-time check), ≤ 8 MB and 12,000 px, JPEG/PNG/GIF/WebP/AVIF checked by `IMAGES.info()` (no SVG). `higgs push-images` (nightly after `thumbs`; "skipped" without `IMAGES_BASE_URL`/`IMAGES_UPLOAD_TOKEN` in .env) re-downloads each "ok" photo politely, else uploads the local 320 px thumbnail; `images.cloud_at`/`cloud_error` (a "refused" 4xx is not retried). `web/app.picture()`: local thumbnail, else the Worker's copy when uploaded and `IMAGES_BASE_URL` is set (Render), else the store's URL. Tests: `npm test` in workers/images (Miniflare: local R2, offline Images), `tests/test_cloud_images.py`. Deploy steps: `workers/images/README.md`.
+
 **Performance scores** (`catalog/performance.py`, `config/performance.yaml`): PassMark G3D/CPU Mark for chips sold in the catalog, RTX 4060 = 100 and Ryzen 5 5600 = 100; titles matched to chips (VRAM variants separate when PassMark has them, else the base chip flagged unsure; laptop chips separate). `score_of(product)` for pc_components gpu/cpu only.
 
 ## Search (`src/higgs_agent/search/`; built 2026-11-21/22)
@@ -409,6 +411,7 @@ langchain, langchain-anthropic, langchain-ollama, requests, lxml, pyyaml, pydant
 | `coverage`: write docs/coverage.md | done |
 | `audit`: our products vs. each store's sitemap (and GPUs) -> docs/audit.md | done (2026-11-23) |
 | `thumbs [--limit N]`: product image thumbnails (resumable; nightly) | done (2026-11-23) |
+| `push-images [--limit N]`: upload thumbnailed photos to the higgs-images Worker (resumable; nightly) | done (2026-11-30) |
 | `rates`: National Bank of Georgia USD/EUR rates (nightly) | done (2026-11-23) |
 | `eval-budget`: the budget rule on eval/budget_queries.yaml | done (2026-11-23) |
 | `reclassify`: re-run the category rules over the stored catalog | done |
@@ -460,6 +463,7 @@ src/higgs_agent/
   agent/    graph.py (LangGraph tool loop, run_agent)  tools.py (the 3 tools, rules, Toolbox)  live.py (live check)
             clarify.py (the two closest options and a question when a computer's budget can't be met)
   catalog/images.py          product thumbnails (`higgs thumbs`)
+  catalog/cloud_images.py    photos -> the higgs-images Worker (`higgs push-images`); cloud picture URLs
   catalog/performance.py     GPU/CPU scores from config/performance.yaml
   search/budget.py           budget intent, currency, budget-aware picking
   scrapers/selectors.py      CSS-selector extraction for stores without JSON-LD
@@ -474,6 +478,7 @@ config/scout/                hand-written Scout recipes (itworks.ge.json)
 run.sh                       ./run.sh web (web page) or ./run.sh "<request>" [--ai] (CLI)
 config/synonyms.yaml         Georgian <-> English search synonyms (commented)
 config/discovery.yaml        store discovery: approval mode, queries, vetting thresholds, denylist
+workers/images/              higgs-images Worker: R2 + Cloudflare Images photo service (TypeScript, cf CLI)
 deploy/                      nightly.sh, weekly-discover.sh, systemd/ timers, install-timers.sh
 docs/redesign-spec.md        the current web page design (user's redesign, 2026-11-25)
 docs/scout-spec.md           Scout, the catalog-growing agent (user's spec, 2026-11-25)

@@ -71,7 +71,7 @@ from higgs_agent.agent.graph import AGENT_MAX_TOKENS, MAX_THREAD_CHARS, Answer, 
 from higgs_agent.agent.live import Live, check_live
 from higgs_agent.agent.tools import CHECK_TIMEOUT_S, Found, Toolbox
 from higgs_agent.ai_pick import agent_model_name, ai_unavailable, make_agent_llm
-from higgs_agent.catalog import db
+from higgs_agent.catalog import cloud_images, db
 from higgs_agent.catalog.categories import OUT_OF_SCOPE_CATEGORY, TAXONOMY
 from higgs_agent.catalog.grouping import MATCH_KEY_SQL, Card, group_products
 from higgs_agent.catalog.images import THUMBS_DIR, best_images, thumb_url
@@ -253,35 +253,42 @@ def offer_json(product: Product) -> dict[str, Any]:
     }
 
 
-def picture(image: str | None) -> dict[str, str] | None:
+def picture(image: str | None, cloud: bool = False) -> dict[str, str] | None:
     """A card's picture URLs ({small, large}) for an image `best_images` chose (one the
     thumbnail table marks good: not a placeholder, not failed), or None (the category
     icon).
 
-    The local thumbnails (160 and 320 px, served from /thumbs) when `higgs thumbs` made
-    them, as on the laptop; otherwise the store's own image URL: Render has no
-    data/thumbs (gitignored, 371 MB). The page swaps any picture that fails to load (a
-    store refusing hotlinks) for the category icon (app.js renderThumb), so none shows
-    broken.
+    In order: the local thumbnails (160 and 320 px, served from /thumbs) when `higgs
+    thumbs` made them, as on the laptop; the higgs-images Worker's copies when the photo
+    was uploaded (`cloud`, see catalog/cloud_images.py) and IMAGES_BASE_URL is set, as on
+    Render, which has no data/thumbs (gitignored, 371 MB); otherwise the store's own image
+    URL. The page swaps any picture that fails to load (a store refusing hotlinks) for the
+    category icon (app.js renderThumb), so none shows broken.
     """
     if not image:
         return None
     small = thumb_url(image, 160)
     if (THUMBS_DIR / small.removeprefix("/thumbs/")).exists():
         return {"small": small, "large": thumb_url(image, 320)}
+    if cloud and cloud_images.IMAGES_BASE_URL:
+        return {
+            "small": cloud_images.cloud_url(image, 160),
+            "large": cloud_images.cloud_url(image, 320),
+        }
     if image.startswith(("https://", "http://")):
         return {"small": image, "large": image}
     return None
 
 
-def card_json(card: Card, image: str | None = None) -> dict[str, Any]:
+def card_json(card: Card, image: str | None = None, cloud: bool = False) -> dict[str, Any]:
     """One result card. `cheapest` is the store row to highlight (None if no prices).
 
     image: the original URL of the card's picture (the largest among its stores, see
-    catalog/images.best_images); the page gets its local thumbnails, or none.
+    catalog/images.best_images); the page gets its local thumbnails, its cloud copies
+    (`cloud`: uploaded to the higgs-images Worker), the store's URL, or none.
     """
     best = card.best
-    thumb = picture(image)
+    thumb = picture(image, cloud)
     return {
         "id": card.id,
         "name": display_name(card.product.name),
@@ -520,6 +527,8 @@ def create_app(
         images = best_images(
             connect(), [[o.image_url or "" for o in c.offers] for c in found.cards]
         )
+        # Which of those photos the higgs-images Worker has (Render's pictures).
+        clouded = cloud_images.uploaded(connect(), [i for i in images if i])
         return {
             "query": q,
             "kind": result.kind,
@@ -528,7 +537,10 @@ def create_app(
             "did_you_mean": result.did_you_mean,
             "relaxed": result.relaxed,
             "budget": result.parsed.max_price,
-            "cards": [card_json(c, img) for c, img in zip(found.cards, images, strict=True)],
+            "cards": [
+                card_json(c, img, img in clouded)
+                for c, img in zip(found.cards, images, strict=True)
+            ],
             "page": found.page,
             "pages": found.pages,
             "page_size": RESULT_LIMIT,
@@ -676,7 +688,8 @@ def create_app(
 
     def thumb_of(product: Product) -> dict[str, str] | None:
         """A product's picture for the chat's cards (see picture()), or None."""
-        return picture(best_images(connect(), [[product.image_url or ""]])[0])
+        image = best_images(connect(), [[product.image_url or ""]])[0]
+        return picture(image, bool(image) and image in cloud_images.uploaded(connect(), [image]))
 
     def live_check(products: list[Product]) -> list[Live]:
         """Code's live check of the top results (agent/live.py); with the test fetch

@@ -3,7 +3,8 @@
 #
 #   1. re-scrape every enabled store, ignoring the page cache (--fresh), so prices and
 #      stock are today's; stores run in parallel, each at its own polite rate
-#   1b. download new product images as local thumbnails (data/thumbs/; resumable)
+#   1b. download new product images as local thumbnails (data/thumbs/; resumable), and
+#       upload them to the higgs-images Worker for the hosted page (skipped if not set up)
 #   2. re-apply the category rules to the stored catalog
 #   3. let the local qwen3 place what is still in "other" (cached: only new products)
 #   4. recompute which listings are the same product across stores (needs the final
@@ -25,6 +26,7 @@ flock 9
 echo "== nightly job started $(date -Is)"
 higgs scrape --no-llm --fresh --workers 8
 higgs thumbs              # new and changed product images -> data/thumbs/ (failures retried)
+higgs push-images         # their photos -> the higgs-images Worker (R2), for the hosted page
 higgs rates               # official USD/EUR rates for budgets in $ or € (keeps the last on failure)
 higgs reclassify
 higgs classify --local

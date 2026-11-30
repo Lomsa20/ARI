@@ -8,6 +8,7 @@ Commands so far (more arrive with later milestones):
   coverage    write docs/coverage.md (products per category per store)
   audit       write docs/audit.md (our products vs. each store's sitemap, GPUs too)
   thumbs      download product images as local WebP thumbnails (resumable; nightly)
+  push-images upload product photos to the higgs-images Worker (R2 + Cloudflare Images)
   rates       fetch the National Bank of Georgia's USD/EUR rates (budgets in $ or €)
   reclassify  re-run the category rules over the stored catalog
   classify    let an LLM (local qwen3:8b by default) categorize what is left in "other"
@@ -449,6 +450,37 @@ def thumbs(
         f"images ok {stats.get('ok', 0)}, failed {stats.get('failed', 0)}, "
         f"placeholders {stats.get('placeholder', 0)}; {stats['bytes'] / 1e6:.0f} MB on disk"
     )
+
+
+@app.command("push-images")
+def push_images(
+    limit: Annotated[
+        int | None, typer.Option(help="At most this many photos (default: all pending)")
+    ] = None,
+    verbose: bool = False,
+) -> None:
+    """Upload thumbnailed product photos to the higgs-images Worker (workers/images/).
+
+    The hosted page then shows them resized by Cloudflare Images. Resumable: uploaded
+    photos are skipped. Needs IMAGES_BASE_URL and IMAGES_UPLOAD_TOKEN in .env; without
+    them it says so and exits normally (the nightly job goes on).
+    """
+    _setup_logging(verbose, quiet_console=True)
+    from higgs_agent.catalog.cloud_images import push
+
+    started = time.monotonic()
+
+    def progress(done: int, total: int) -> None:
+        """A line every 500 photos."""
+        if done % 500 == 0 or done == total:
+            typer.echo(f"  {done}/{total} photos ({time.monotonic() - started:.0f} s)")
+
+    try:
+        counts = push(db.connect(), limit=limit, progress=progress)
+    except ValueError as e:  # not configured: skipped, not an error
+        typer.echo(f"push-images skipped: {e}")
+        return
+    typer.echo(f"this run: {counts}")
 
 
 @app.command()
