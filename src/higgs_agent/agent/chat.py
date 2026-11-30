@@ -102,6 +102,28 @@ _REFINES = re.compile(
 _NOT = re.compile(r"\b(?:not|no)\s+\w+", re.IGNORECASE)
 
 
+# Model names of graphics cards and processors: "RTX 5060", "rtx5070 ti", "RX 7600 XT",
+# "i7-14700K", "Ryzen 7 7800X3D". A new one of the same kind replaces the old one in a
+# follow-up ("what about rtx5070?" after "RTX 5060": the 5070, not both; 2026-11-30).
+_MODELS = {
+    "gpu": re.compile(
+        r"\b(?:rtx|gtx|rx|arc)\s?-?[a-z]?\d{3,4}(?:\s?(?:ti|super|xtx|xt))?\b", re.IGNORECASE
+    ),
+    "cpu": re.compile(
+        r"\b(?:core\s)?(?:ultra\s)?i[3579]\s?-?\d{4,5}[a-z]*\b|\bryzen\s?[3579]\s?\d{4}[a-z0-9]*\b",
+        re.IGNORECASE,
+    ),
+}
+
+
+def replace_models(base: str, message: str) -> str:
+    """The earlier request without the model names of a kind the message names anew."""
+    for pattern in _MODELS.values():
+        if pattern.search(message):
+            base = pattern.sub(" ", base)
+    return " ".join(base.split())
+
+
 def merge_request(memory: Memory, message: str) -> str:
     """The request the agent should search for after `message` (module docstring)."""
     refines = bool(_REFINES.search(message))
@@ -113,8 +135,11 @@ def merge_request(memory: Memory, message: str) -> str:
     if not memory.request:
         return message
     scope, old_scope = _scope(message), _scope(memory.request)
-    if refines:
-        scope = []  # a spec of the product already asked for, not a new kind of product
+    swapped = replace_models(memory.request, message) != " ".join(memory.request.split())
+    if refines or swapped:
+        # A spec of the product already asked for, or another model in its place ("RTX
+        # 5070" in "laptop RTX 5060 under 4000"): not a new kind of product.
+        scope = []
     # A computer after a part ("RTX 5060 under 2000" + "what about laptop"): laptops with
     # that part, within that budget; the part and budget carry over (the page shows them
     # as removable chips). Any other new kind of product is a new topic.
@@ -124,7 +149,7 @@ def merge_request(memory: Memory, message: str) -> str:
     )  # fmt: skip
     if scope and scope != old_scope and not container_after_part:
         return message  # a different kind of product: a new topic
-    base = memory.request
+    base = replace_models(memory.request, message)  # "rtx5070" replaces "RTX 5060"
     cheaper = bool(_CHEAPER.search(message))
     rest = _CHEAPER.sub(" ", message)
     new_budget = parse_budget(rest)

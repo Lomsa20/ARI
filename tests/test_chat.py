@@ -357,3 +357,14 @@ def test_code_rules_keep_the_product_for_specs_and_exclusions():
     assert merge_request(memory, "v ram must be >8") == "RTX 5060 under 2000 GEL vram 8"
     assert "cpus" not in merge_request(memory, "i want rtx5060 not cpus")
     assert merge_request(memory, "and a 27 inch monitor?") == "27 inch monitor"  # a new topic
+
+
+def test_a_new_model_replaces_the_old_one():
+    """ "what about rtx5070?" after "RTX 5060 under 3000 GEL": the 5070 within the same
+    budget, not both models (2026-11-30); in a laptop request the laptop and budget stay."""
+    memory = Memory("RTX 5060 under 3000 GEL", 1799.0)
+    assert merge_request(memory, "okay now what about rtx5070?") == "under 3000 GEL rtx5070"
+    laptop = Memory("laptop RTX 5060 under 4000", 3500.0)
+    assert merge_request(laptop, "RTX 5070 then") == "laptop under 4000 RTX 5070"
+    cpu = Memory("i7-14700K under 1500", 1400.0)
+    assert merge_request(cpu, "what about ryzen 7 7800x3d") == "under 1500 ryzen 7 7800x3d"
