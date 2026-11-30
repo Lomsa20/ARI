@@ -237,7 +237,7 @@ def test_store_suggestions_have_a_daily_cap(shop):  # noqa: F811
     """After the day's suggestions the form says "limit"; nothing more is queued."""
     c = app_client(shop, suggestions_per_day=2)
     for name in ("one.ge", "two.ge"):
-        assert c.post("/api/suggest-store", json={"domain": name}).json()["status"] == "queued"
+        assert c.post("/api/suggest-store", json={"domain": name}).json()["status"] == "checking"
     assert c.post("/api/suggest-store", json={"domain": "three.ge"}).json() == {"status": "limit"}
     assert len(db.load_candidates(shop)) == 2
 

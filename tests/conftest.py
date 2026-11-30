@@ -70,6 +70,16 @@ def no_vector_index(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_store_checks(monkeypatch):
+    """A suggested store is checked in the background (web/suggest.py) with real DNS
+    and page fetches; in tests every check fails at once, without the network."""
+    from higgs_agent.scrapers.onboarding import Vetting
+    from higgs_agent.web import suggest
+
+    monkeypatch.setattr(suggest, "check", lambda domain: Vetting(False, "not checked in tests"))
+
+
+@pytest.fixture(autouse=True)
 def fresh_live_cache():
     """The live price check's cache (agent/live.py, 15 minutes) is per test: a failed
     check cached by one test must not become another test's answer."""

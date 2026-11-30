@@ -478,7 +478,8 @@ def test_reset_clears_the_search_and_shows_the_whole_catalog(site, browser):
 
 def test_stores_are_alphabetical_and_a_suggestion_pops_up(site, browser):
     """Browse's store filter is in alphabetical order; suggesting a store shows a pop-up
-    (blue: it will be reviewed; red: not a website address)."""
+    (blue: being checked; then red: not added, with the reason, since tests never fetch;
+    red at once: not a website address)."""
     browser.set_window_size(1280, 1000)
     browser.get(f"{site}/browse")
     wait_for(browser, lambda b: b.find_elements(By.CSS_SELECTOR, 'input[name="store"]'))
@@ -490,7 +491,9 @@ def test_stores_are_alphabetical_and_a_suggestion_pops_up(site, browser):
     box.send_keys("brand-new-shop.ge")
     browser.find_element(By.CSS_SELECTOR, "#suggest-form button").click()
     wait_for(browser, lambda b: b.find_elements(By.CSS_SELECTOR, ".toast-info"))
-    assert "will be reviewed" in browser.find_element(By.CSS_SELECTOR, ".toast-info").text
+    assert "Checking brand-new-shop.ge" in browser.find_element(By.CSS_SELECTOR, ".toast-info").text
+    # The result arrives with the page's next status check (every 5 s).
+    wait_for(browser, lambda b: "wasn’t added" in b.find_element(By.ID, "toasts").text, timeout=15)
     box.send_keys("???")
     browser.find_element(By.CSS_SELECTOR, "#suggest-form button").click()
     wait_for(browser, lambda b: b.find_elements(By.CSS_SELECTOR, ".toast-error"))

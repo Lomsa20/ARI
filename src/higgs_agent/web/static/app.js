@@ -136,9 +136,10 @@ const TEXT = {
     historyEmpty: "No conversations yet.", clearConfirm: "Delete every conversation?",
     deleteEntry: "Delete this conversation",
     suggestStatus: {
-      queued: (d) => `Thanks! ${d} will be reviewed: we check it is a tech store that allows automated access and lists prices in GEL.`,
+      checking: (d) => `Thanks! Checking ${d} now: is it a tech store that allows automated access and lists prices in GEL? This takes a few minutes.`,
+      added: (d, r) => `${d} was added! ${r.products ? `${number(r.products)} products are already searchable; the rest` : "Its products"} arrive over the next hours.`,
+      failed: (d, r) => `${d} wasn’t added: ${r.reason || "it didn’t pass the checks"}.`,
       known: (d) => `${d} is already in our store list.`,
-      already_queued: (d) => `${d} is already waiting to be checked.`,
       invalid: () => "That doesn’t look like a website address. Example: newshop.ge",
       limit: () => "We’ve had a lot of suggestions today. Please try again tomorrow.",
       error: () => "Couldn’t send it. Is the server still running?",
@@ -255,9 +256,10 @@ const TEXT = {
     historyEmpty: "საუბრები ჯერ არ არის.", clearConfirm: "წავშალოთ ყველა საუბარი?",
     deleteEntry: "ამ საუბრის წაშლა",
     suggestStatus: {
-      queued: (d) => `გმადლობთ! ${d} განხილვის რიგშია: შევამოწმებთ, რომ ტექნიკის მაღაზიაა, ავტომატურ წვდომას იძლევა და ფასები ლარშია.`,
+      checking: (d) => `გმადლობთ! ${d}-ს ახლა ვამოწმებთ: ტექნიკის მაღაზიაა, ავტომატურ წვდომას იძლევა და ფასები ლარშია? ამას რამდენიმე წუთი სჭირდება.`,
+      added: (d, r) => `${d} დაემატა! ${r.products ? `${number(r.products)} პროდუქტი უკვე იძებნება; დანარჩენი` : "მისი პროდუქტები"} მომდევნო საათებში დაემატება.`,
+      failed: (d, r) => `${d} არ დაემატა: ${r.reason || "შემოწმება ვერ გაიარა"}.`,
       known: (d) => `${d} უკვე ჩვენს სიაშია.`,
-      already_queued: (d) => `${d} უკვე ელოდება შემოწმებას.`,
       invalid: () => "ეს ვებგვერდის მისამართს არ ჰგავს. მაგალითად: newshop.ge",
       limit: () => "დღეს ბევრი შემოთავაზება მივიღეთ. გთხოვთ, ხვალ სცადოთ.",
       error: () => "გაგზავნა ვერ მოხერხდა. სერვერი ისევ მუშაობს?",
@@ -1522,12 +1524,37 @@ async function suggestStore(event) {
   } catch (e) {
     result = { status: "error" };
   }
+  showSuggestion(result, domain);
+  if (result.status === "checking") {
+    $("suggest-domain").value = "";
+    followSuggestion(result.domain);
+  }
+}
+
+/** The pop-up for a suggestion's state: blue = being checked, green = added or already
+    ours, red = not added or not sent. */
+function showSuggestion(result, typed) {
   const message = t("suggestStatus")[result.status] || t("suggestStatus").error;
-  // A pop-up says what happens next: blue = it will be reviewed (or already is), green =
-  // already one of our stores, red = not sent.
-  const kind = { queued: "info", already_queued: "info", known: "success" }[result.status] || "error";
-  toast(message(result.domain || domain), kind);
-  if (result.status === "queued") $("suggest-domain").value = "";
+  const kind = { checking: "info", added: "success", known: "success" }[result.status] || "error";
+  toast(message(result.domain || typed, result), kind);
+}
+
+/** Ask the server every 5 s how the check is going (web/suggest.py), up to 10 minutes,
+    and show the result as a second pop-up once it is known. */
+async function followSuggestion(domain) {
+  for (let i = 0; i < 120; i++) {
+    await new Promise((done) => setTimeout(done, 5000));
+    let state;
+    try {
+      state = await (await fetch(`/api/suggest-store/${encodeURIComponent(domain)}`)).json();
+    } catch (e) {
+      continue;  // a network blip: ask again next time
+    }
+    if (state.status === "added" || state.status === "failed") {
+      showSuggestion(state, domain);
+      return;
+    }
+  }
 }
 
 /** A pop-up message at the bottom of the screen (info, success or error): an icon, the

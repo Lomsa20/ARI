@@ -380,6 +380,12 @@ def approved_host(host: str) -> bool:
     return host_approved(host, _approved_cache[1])
 
 
+def reset_approved_cache() -> None:
+    """Make approved_host read the approved stores again on its next call (a store was
+    just added by a suggestion)."""
+    _approved_cache[0] = 0.0
+
+
 def load_candidates(conn: sqlite3.Connection, status: str | None = None) -> list[StoreCandidate]:
     """Candidates, oldest first; only those with `status` when given."""
     sql = "SELECT * FROM store_candidates" + (" WHERE status = ?" if status else "")

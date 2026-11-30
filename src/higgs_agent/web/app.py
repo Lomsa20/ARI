@@ -100,6 +100,8 @@ from higgs_agent.web.guard import (
     client_ip,
     too_long,
 )
+from higgs_agent.web.suggest import SuggestionWorker
+from higgs_agent.web.suggest import status as suggest_status
 from higgs_agent.web.timings import PickTimes
 
 log = logging.getLogger(__name__)
@@ -335,6 +337,7 @@ def create_app(
     pick_times: PickTimes | None = None,
     limits: Limits | None = None,
     suggestions_per_day: int = SUGGESTIONS_PER_DAY,
+    suggestions: SuggestionWorker | None = None,
 ) -> FastAPI:
     """Build the FastAPI app. The arguments let tests swap in an in-memory catalog, a fake
     web search, a fake LLM, no vector index and a fake page fetch (the agent's
@@ -344,6 +347,8 @@ def create_app(
     suggestions accepted per day."""
     times = pick_times or PickTimes()
     limits = limits or Limits()
+    # Checks suggested stores at once, one at a time (web/suggest.py).
+    suggestions = suggestions or SuggestionWorker(connect)
     log_to_console()
     app = FastAPI(title="ARI", docs_url=None, redoc_url=None)
     app.add_middleware(GuestSession)  # request.state.session: the browser's guest session
@@ -863,11 +868,12 @@ def create_app(
 
     # ----- "Know a store we're missing?" -----
     @app.post("/api/suggest-store")
-    def suggest_store(body: StoreSuggestion) -> dict[str, str]:
-        """Queue a suggested domain for `higgs discover` to vet. Statuses: queued, known
-        (already in config/stores.yaml), already_queued, invalid, limit (the day's
-        suggestions_per_day are used up: suggestions from everyone, counted since
-        midnight UTC, so a script can't fill the queue)."""
+    def suggest_store(body: StoreSuggestion) -> dict[str, Any]:
+        """Take a suggested store and check it at once, in the background (web/suggest.py).
+        Statuses: checking (the page then asks /api/suggest-store/{domain}), known
+        (already in config/stores.yaml), added / failed (checked before: its result),
+        invalid, limit (the day's suggestions_per_day are used up: suggestions from
+        everyone, counted since midnight UTC, so a script can't fill the queue)."""
         domain = normalize_domain(body.domain)
         if domain is None:
             return {"status": "invalid"}
@@ -877,8 +883,19 @@ def create_app(
         if db.candidates_since(connect(), "web-form", midnight) >= suggestions_per_day:
             log.info("store suggestion refused: the daily cap is reached")
             return {"status": "limit"}
-        added = db.add_candidate(connect(), domain, "web-form")
-        return {"status": "queued" if added else "already_queued", "domain": domain}
+        conn = connect()
+        added = db.add_candidate(conn, domain, "web-form")
+        state = suggest_status(conn, domain, suggestions)
+        if added or state["status"] in ("checking", "unknown"):  # new, or still waiting
+            suggestions.submit(domain)
+            return {"status": "checking", "domain": domain}
+        return state  # checked before: added (with its products) or failed (why)
+
+    @app.get("/api/suggest-store/{domain}")
+    def suggestion(domain: str) -> dict[str, Any]:
+        """A suggestion's progress for the page's pop-up: checking, added (with its
+        product count) or failed (with the reason)."""
+        return suggest_status(connect(), domain.strip().lower(), suggestions)
 
     return app
 

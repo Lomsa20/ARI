@@ -220,18 +220,22 @@ def test_normalize_domain(typed, expected):
     assert normalize_domain(typed) == expected
 
 
-def test_suggest_store_queues_new_domains_once(shop):
-    """New domain -> queued (for `higgs discover`); again -> already_queued; a store we
-    already scrape -> known; junk -> invalid."""
+def test_a_suggested_store_is_checked_at_once(shop):
+    """New domain -> "checking" at once (web/suggest.py checks it in the background); the
+    page then asks for the result: here "failed", with the reason (tests never fetch).
+    Suggested again: its result. A store we already scrape -> known; junk -> invalid."""
+    import time
+
     c = client(shop)
-    assert c.post("/api/suggest-store", json={"domain": "https://newshop.ge/"}).json() == {
-        "status": "queued",
-        "domain": "newshop.ge",
-    }
-    assert (
-        c.post("/api/suggest-store", json={"domain": "newshop.ge"}).json()["status"]
-        == "already_queued"
-    )
+    first = c.post("/api/suggest-store", json={"domain": "https://newshop.ge/"}).json()
+    assert first == {"status": "checking", "domain": "newshop.ge"}
+    for _ in range(50):  # the background check finishes within moments
+        state = c.get("/api/suggest-store/newshop.ge").json()
+        if state["status"] != "checking":
+            break
+        time.sleep(0.1)
+    assert state == {"status": "failed", "domain": "newshop.ge", "reason": "not checked in tests"}
+    assert c.post("/api/suggest-store", json={"domain": "newshop.ge"}).json()["status"] == "failed"
     assert c.post("/api/suggest-store", json={"domain": "pcshop.ge"}).json()["status"] == "known"
     assert c.post("/api/suggest-store", json={"domain": "???"}).json() == {"status": "invalid"}
     assert [x.source for x in db.load_candidates(shop)] == ["web-form"]
